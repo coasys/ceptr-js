@@ -32,7 +32,7 @@ export {
   type ProvenanceProof, type NewProvenanceOptions,
   newProvenance, setProvenance, getProvenance,
   effectiveProvenance, provenanceField, author, time,
-  provenanceLevel, levelAtLeast, signingPayload,
+  provenanceLevel, levelAtLeast, signingPayload, distinctAuthors,
 } from './provenance.js';
 
 // --- Definition registry ---

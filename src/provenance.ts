@@ -142,6 +142,21 @@ export function time(node: SemNode): string | null {
 }
 
 /**
+ * The distinct effective authors of a list of nodes, in order of first
+ * appearance. Nodes without effective provenance contribute nothing.
+ * (Counting inside the FSA is deliberately left out — collect captures
+ * with matchr, then check distinctness here.)
+ */
+export function distinctAuthors(nodes: SemNode[]): string[] {
+  const seen = new Set<string>();
+  for (const n of nodes) {
+    const a = author(n);
+    if (a !== null) seen.add(a);
+  }
+  return [...seen];
+}
+
+/**
  * The level a node's effective provenance earns without verification:
  * no provenance (or no PROOF and no VIA) -> unsigned;
  * VIA without PROOF -> hosted; PROOF present -> signed.

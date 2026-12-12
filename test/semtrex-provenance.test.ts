@@ -6,9 +6,9 @@ import { SemTable } from '../src/sem-table.js';
 import {
   parseSemtrex, dumpSemtrex, SemtrexParseError,
 } from '../src/semtrex-parser.js';
-import { match, matchr, getMatchBySymbol } from '../src/semtrex-match.js';
+import { match, matchr, getMatchBySymbol, getMatchedNodes } from '../src/semtrex-match.js';
 import {
-  newProvenance, setProvenance, type ProvenanceContext,
+  newProvenance, setProvenance, distinctAuthors, type ProvenanceContext,
 } from '../src/provenance.js';
 
 const ALICE = 'did:key:alice';
@@ -296,5 +296,36 @@ describe('Worked example: a TASK whose STATUS was said by another agent', () => 
     // ask "who said the STATUS?" — capture the author
     const results = matchr(parseSemtrex(sem, '/%STATUS{by:<WHO>}'), task);
     expect(getMatchBySymbol(results!, sym(sem, 'WHO'))!.author).toBe(BOB);
+  });
+});
+
+describe('distinct member votes (matchr captures + distinctAuthors)', () => {
+  const sem = makeTestSem();
+
+  it('shows at least 2 distinct members said "accept"', () => {
+    const votes = newRoot(sym(sem, 'VOTES'));
+    const v1 = newStr(votes, sym(sem, 'VOTE'), 'accept');
+    setProvenance(v1, newProvenance({ author: ALICE, time: T1 }));
+    const v2 = newStr(votes, sym(sem, 'VOTE'), 'accept');
+    setProvenance(v2, newProvenance({ author: BOB, time: T1 }));
+    const v3 = newStr(votes, sym(sem, 'VOTE'), 'accept');
+    setProvenance(v3, newProvenance({ author: ALICE, time: T2 })); // same member again
+    const v4 = newStr(votes, sym(sem, 'VOTE'), 'reject');
+    setProvenance(v4, newProvenance({ author: 'did:key:carol', time: T2 }));
+
+    const ctx: ProvenanceContext = {
+      hasRole: (a, r) => r === 'MEMBER' && (a === ALICE || a === BOB),
+    };
+
+    // capture each member-authored "accept" vote — one result per VOTE
+    const stx = parseSemtrex(sem, '/VOTES/<VOTE:VOTE="accept"{by:@MEMBER}>+');
+    const results = matchr(stx, votes, ctx);
+    expect(results).not.toBeNull();
+    expect(results!.length).toBe(3);
+
+    const nodes = results!.flatMap(r => getMatchedNodes(votes, r));
+    const authors = distinctAuthors(nodes);
+    expect(authors.sort()).toEqual([ALICE, BOB].sort());
+    expect(authors.length >= 2).toBe(true); // at least 2 distinct members
   });
 });
