@@ -42,6 +42,7 @@ interface GroupCapture {
   startNode: SemNode | null;
   endNode: SemNode | null;
   consumedAtOpen: number;
+  lastConsumed: SemNode | null;
   children: GroupCapture[];
 }
 
@@ -52,6 +53,7 @@ interface BranchPoint {
   groups: GroupCapture[];
   openGroups: GroupCapture[];
   consumed: number;
+  lastConsumed: SemNode | null;
   // For Walk states:
   walkNode: SemNode | null;
   walkRoot: SemNode | null;
@@ -187,6 +189,7 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
   let groups: GroupCapture[] = [];
   let openGroupStack: GroupCapture[] = [];
   let consumed = 0;         // nodes consumed so far — for detecting empty groups
+  let lastConsumed: SemNode | null = null;
 
   while (state) {
     if (state.type === StateType.Match) {
@@ -208,8 +211,9 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
           continue;
         }
         const next = advanceCursor(cursor, state.transition);
-        cursor = next;
         consumed++;
+        lastConsumed = cursor;
+        cursor = next;
         state = state.out;
         break;
       }
@@ -220,8 +224,9 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
           continue;
         }
         const next = advanceCursor(cursor, state.transition);
-        cursor = next;
         consumed++;
+        lastConsumed = cursor;
+        cursor = next;
         state = state.out;
         break;
       }
@@ -232,8 +237,9 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
           continue;
         }
         const next = advanceCursor(cursor, state.transition);
-        cursor = next;
         consumed++;
+        lastConsumed = cursor;
+        cursor = next;
         state = state.out;
         break;
       }
@@ -247,6 +253,7 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
           groups: cloneGroups(groups),
           openGroups: cloneGroups(openGroupStack),
           consumed: consumed,
+          lastConsumed: lastConsumed,
           walkNode: null,
           walkRoot: null,
         });
@@ -264,6 +271,7 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
           startNode: cursor,
           endNode: null,
           consumedAtOpen: consumed,
+          lastConsumed: null,
           children: [],
         };
         openGroupStack.push(capture);
@@ -277,6 +285,7 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
         // rather than emit a capture covering one sibling.
         if (capture && consumed !== capture.consumedAtOpen) {
           capture.endNode = cursor;
+          capture.lastConsumed = lastConsumed;
           // Count siblings matched
           if (openGroupStack.length > 0) {
             openGroupStack[openGroupStack.length - 1].children.push(capture);
@@ -312,6 +321,7 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
           groups: cloneGroups(groups),
           openGroups: cloneGroups(openGroupStack),
           consumed: consumed,
+          lastConsumed: lastConsumed,
           walkNode: cursor,
           walkRoot: cursor,
         });
@@ -329,6 +339,7 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
           // Inner didn't match, NOT succeeds — the covered node counts as
           // consumed so a group wrapping only a ~ pattern isn't empty.
           consumed++;
+          lastConsumed = cursor;
           state = state.out1;
         }
         continue;
@@ -347,6 +358,7 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
       groups = bp.groups;
       openGroupStack = bp.openGroups;
       consumed = bp.consumed;
+      lastConsumed = bp.lastConsumed;
 
       if (bp.state.type === StateType.Walk && bp.walkNode) {
         // Advance walk cursor to next node in DFS
@@ -361,6 +373,7 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
             groups: cloneGroups(groups),
             openGroups: cloneGroups(openGroupStack),
             consumed: consumed,
+            lastConsumed: lastConsumed,
             walkNode: nextWalk,
             walkRoot: bp.walkRoot,
           });
@@ -391,7 +404,7 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
 
 function captureToResult(cap: GroupCapture, tree: SemNode): MatchResult {
   let siblingsCount = 0;
-  if (cap.startNode && cap.endNode) {
+  if (cap.startNode) {
     // Count siblings from start to end
     const startPath = getPath(cap.startNode);
     const endPath = cap.endNode ? getPath(cap.endNode) : startPath;
@@ -399,10 +412,20 @@ function captureToResult(cap: GroupCapture, tree: SemNode): MatchResult {
       const startIdx = startPath[startPath.length - 1];
       // endNode is the cursor AFTER the match, so the matched range is
       // from startIdx to (endIdx - 1) if they share a parent, otherwise count=1
-      if (cap.endNode && cap.startNode.parent === cap.endNode.parent) {
+      if (!cap.endNode) {
+        // End cursor ran past the last sibling — count from the start
+        // sibling to the last one (C __fix: pc - p[d] + 1), but only when
+        // the last node the body consumed shares the start node's parent;
+        // otherwise the group could not have covered the tail of the
+        // sibling list, so keep the single-node count.
+        const parent = getParent(cap.startNode);
+        siblingsCount = parent && cap.lastConsumed && cap.lastConsumed.parent === parent
+          ? childCount(parent) - startIdx + 1
+          : 1;
+      } else if (cap.startNode.parent === cap.endNode.parent) {
         const endIdx = endPath[endPath.length - 1];
         siblingsCount = endIdx - startIdx;
-      } else if (cap.endNode === null || cap.endNode === cap.startNode) {
+      } else if (cap.endNode === cap.startNode) {
         siblingsCount = 1;
       } else {
         // End cursor moved past — estimate count
