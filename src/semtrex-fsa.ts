@@ -160,6 +160,7 @@ function buildFA(t: SemNode, level: number, stateCount: { count: number }): FAFr
   if (semeq(sym, SYMBOLS.SEMTREX_ZERO_OR_MORE)) {
     if (c !== 1) throw new Error('Star must have 1 child');
     const s = createState(StateType.Split);
+    s.transition1 = level;
     stateCount.count++;
 
     const inner = buildFA(childAt(t, 1)!, level, stateCount);
@@ -172,6 +173,7 @@ function buildFA(t: SemNode, level: number, stateCount: { count: number }): FAFr
   if (semeq(sym, SYMBOLS.SEMTREX_ONE_OR_MORE)) {
     if (c !== 1) throw new Error('Plus must have 1 child');
     const s = createState(StateType.Split);
+    s.transition1 = level;
     stateCount.count++;
 
     const inner = buildFA(childAt(t, 1)!, level, stateCount);
@@ -184,6 +186,7 @@ function buildFA(t: SemNode, level: number, stateCount: { count: number }): FAFr
   if (semeq(sym, SYMBOLS.SEMTREX_ZERO_OR_ONE)) {
     if (c !== 1) throw new Error('Question must have 1 child');
     const s = createState(StateType.Split);
+    s.transition1 = level;
     stateCount.count++;
 
     const inner = buildFA(childAt(t, 1)!, level, stateCount);

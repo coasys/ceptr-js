@@ -27,11 +27,12 @@ export enum StateType {
 /**
  * Transition types for FSA state machine.
  * TransitionDown = 1: move to first child
- * TransitionNone = 0: stay at same level (next sibling)
+ * TransitionNone = 0x8000: do not move the cursor
+ * 0: move to next sibling
  * Negative values: pop up abs(value) levels then advance to next sibling
  */
 export const TransitionDown = 1;
-export const TransitionNone = 0;
+export const TransitionNone = 0x8000;
 
 export function isTransitionPop(t: number): boolean {
   return t < 0;
@@ -77,9 +78,9 @@ export type StateData =
 export interface SState {
   type: StateType;
   out: SState | null;
-  transition: number;
+  transition: number;    ///< 0 = next sibling, TransitionDown = 1, negative = pop up that many levels then next sibling
   out1: SState | null;
-  transition1: number;
+  transition1: number;   ///< same as transition, for the out1 edge (splits)
   data: StateData;
   _did: number; // for debugging/printing to prevent loops
 }
