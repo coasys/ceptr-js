@@ -265,7 +265,7 @@ function fnv1a(data: Uint8Array): number {
   return hash >>> 0; // ensure unsigned
 }
 
-function hashCombine(a: number, b: number): number {
+export function hashCombine(a: number, b: number): number {
   // Boost-style hash combine
   return (a ^ (b + 0x9e3779b9 + (a << 6) + (a >>> 2))) >>> 0;
 }
@@ -303,12 +303,19 @@ function symbolToBytes(sym: SemanticID): Uint8Array {
 }
 
 /**
+ * Hash of a node's own content only: symbol + surface, no children.
+ * Used by provenance coverage, which hashes covered parts separately.
+ */
+export function shallowHash(node: SemNode): number {
+  return hashCombine(fnv1a(symbolToBytes(node.symbol)), fnv1a(surfaceToBytes(node.surface)));
+}
+
+/**
  * Compute a recursive content hash of a tree.
  * Hash covers symbol + surface + all children's hashes.
  */
 export function treeHash(node: SemNode): number {
-  let h = fnv1a(symbolToBytes(node.symbol));
-  h = hashCombine(h, fnv1a(surfaceToBytes(node.surface)));
+  let h = shallowHash(node);
   for (const c of node.children) {
     h = hashCombine(h, treeHash(c));
   }

@@ -30,8 +30,10 @@ export {
 export {
   PROVENANCE_LEVELS, type ProvenanceLevel, type ProvenanceContext,
   type ProvenanceProof, type NewProvenanceOptions,
+  type CoverageKind, type ProvenanceSource,
   newProvenance, setProvenance, getProvenance,
-  effectiveProvenance, provenanceField, author, time,
+  coversKind, coveredHash, seal, isCoverageIntact,
+  effectiveProvenance, provenanceSource, provenanceField, author, time,
   provenanceLevel, levelAtLeast, signingPayload, distinctAuthors,
 } from './provenance.js';
 
