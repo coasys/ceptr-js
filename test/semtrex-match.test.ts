@@ -33,9 +33,14 @@ function makeTestSem(): SemTable {
   sem.defineSymbol(0, NULL_STRUCTURE, 'TASK');
   sem.defineSymbol(0, STR, 'TITLE');
   sem.defineSymbol(0, STR, 'STATUS');
+  sem.defineSymbol(0, STR, 'COMMENT');
   sem.defineSymbol(0, INT, 'PRIORITY');
   sem.defineSymbol(0, NULL_STRUCTURE, 'DEEP');
   sem.defineSymbol(0, NULL_STRUCTURE, 'DEEPER');
+  sem.defineSymbol(0, NULL_STRUCTURE, 'g');
+  sem.defineSymbol(0, NULL_STRUCTURE, 'h');
+  sem.defineSymbol(0, NULL_STRUCTURE, 'c');
+  sem.defineSymbol(0, NULL_STRUCTURE, 'x');
   return sem;
 }
 
@@ -249,6 +254,93 @@ describe('Semtrex capture groups', () => {
     const nodes = getMatchedNodes(tree, results![0]);
     expect(nodes.length).toBeGreaterThanOrEqual(1);
     expect(nodes[0].surface).toBe('hello');
+  });
+});
+
+describe('Captures across matcher backtracking', () => {
+  const sem = makeTestSem();
+
+  // TASK { A { COMMENT, COMMENT }, B }
+  function taskTree(): SemNode {
+    const task = newRoot(sym(sem, 'TASK'));
+    const a = newEmpty(task, sym(sem, 'A'));
+    newStr(a, sym(sem, 'COMMENT'), 'one');
+    newStr(a, sym(sem, 'COMMENT'), 'two');
+    newEmpty(task, sym(sem, 'B'));
+    return task;
+  }
+
+  // TASK { COMMENT, COMMENT, STATUS }
+  function commentsTree(): SemNode {
+    const task = newRoot(sym(sem, 'TASK'));
+    newStr(task, sym(sem, 'COMMENT'), 'one');
+    newStr(task, sym(sem, 'COMMENT'), 'two');
+    newStr(task, sym(sem, 'STATUS'), 'open');
+    return task;
+  }
+
+  it('keeps a closed group when a later sequence item backtracks', () => {
+    const results = matchr(parseSemtrex(sem, '/TASK/(<c:COMMENT+>,STATUS)'), commentsTree());
+    expect(results).not.toBeNull();
+    expect(results!.length).toBe(1);
+    expect(semeq(results![0].symbol, sym(sem, 'c'))).toBe(true);
+    expect(results![0].path).toEqual([1]);
+    expect(results![0].siblingsCount).toBe(2);
+  });
+
+  it('keeps every iteration capture of a repeated group', () => {
+    const results = matchr(parseSemtrex(sem, '/TASK/(<x:COMMENT|STATUS>)+'), commentsTree());
+    expect(results!.length).toBe(3);
+    expect(results!.map(r => r.path)).toEqual([[1], [2], [3]]);
+  });
+
+  it('drops a group whose body consumed no node', () => {
+    // TASK{B}: <c:COMMENT*> opens a group at B but matches nothing —
+    // no capture is reported.
+    const task = newRoot(sym(sem, 'TASK'));
+    newEmpty(task, sym(sem, 'B'));
+    const results = matchr(parseSemtrex(sem, '/TASK/<c:COMMENT*>'), task);
+    expect(results).not.toBeNull();
+    expect(results!.length).toBe(0);
+  });
+
+  it('counts a successful ~ as covering the node', () => {
+    const results = matchr(parseSemtrex(sem, '/TASK/<g:~TITLE>'), taskTree());
+    expect(results!.length).toBe(1);
+    expect(results![0].path).toEqual([1]);
+    expect(results![0].siblingsCount).toBe(1);
+  });
+
+  it('counts to the end of the sibling list when the end cursor is null', () => {
+    const results = matchr(parseSemtrex(sem, '/TASK/<c:COMMENT+>'), commentsTree());
+    expect(results!.length).toBe(1);
+    expect(results![0].path).toEqual([1]);
+    expect(results![0].siblingsCount).toBe(2);
+  });
+
+  it('does not run off the end when the body descended into a child', () => {
+    // The COMMENTs live inside A; the group covered only A itself.
+    const results = matchr(parseSemtrex(sem, '/TASK/<g:A/COMMENT+>'), taskTree());
+    expect(results!.length).toBe(1);
+    expect(results![0].path).toEqual([1]);
+    expect(results![0].siblingsCount).toBe(1);
+  });
+
+  it('keeps nested captures inside a group that matched one sibling', () => {
+    const results = matchr(parseSemtrex(sem, '/TASK/<g:A/<c:COMMENT+>>'), taskTree());
+    expect(results!.length).toBe(1);
+    expect(results![0].path).toEqual([1]);
+    expect(results![0].siblingsCount).toBe(1);
+    expect(results![0].children.length).toBe(1);
+    expect(results![0].children[0].path).toEqual([1, 1]);
+    expect(results![0].children[0].siblingsCount).toBe(2);
+  });
+
+  it('captures a repeated group inside a descent (%)', () => {
+    const results = matchr(parseSemtrex(sem, '/%<c:COMMENT+>'), taskTree());
+    expect(results!.length).toBe(1);
+    expect(results![0].path).toEqual([1, 1]);
+    expect(results![0].siblingsCount).toBe(2);
   });
 });
 
