@@ -85,14 +85,35 @@ describe('COVERS and COVERED_HASH fields', () => {
     expect(isCoverageIntact(task)).toBe(true);
   });
 
-  it('an edge covered hash binds parent content and child position', () => {
+  it('an edge covered hash binds the node and its parent, not its siblings', () => {
     const task = aliceSealedTask();
     const a = newStr(task, sym('NOTE'), 'same');
     setProvenance(a, newProvenance({ author: BOB, time: T2 }));
-    const b = newStr(task, sym('NOTE'), 'same');
-    setProvenance(b, newProvenance({ author: BOB, time: T2 }));
-    // same content, different child positions -> different edge hashes
-    expect(coveredHash(a)).not.toBe(coveredHash(b));
+    seal(a);
+    const before = coveredHash(a);
+    // a sibling said by somebody else comes later: the statement stays intact
+    const b = newStr(task, sym('STATUS'), 'done');
+    setProvenance(b, newProvenance({ author: ALICE, time: T2 }));
+    expect(coveredHash(a)).toBe(before);
+    expect(isCoverageIntact(a)).toBe(true);
+    // the same node under a different parent is a different statement
+    const other = newRoot(sym('NOTE'));
+    const c = newStr(other, sym('NOTE'), 'same');
+    setProvenance(c, newProvenance({ author: BOB, time: T2 }));
+    expect(coveredHash(c)).not.toBe(before);
+  });
+
+  it('a broken own claim vouches for nothing', () => {
+    const task = aliceSealedTask();
+    const a = newStr(task, sym('NOTE'), 'original');
+    setProvenance(a, newProvenance({ author: BOB, time: T2 }));
+    seal(a);
+    expect(author(a)).toBe(BOB);
+    a.surface = 'changed after signing';
+    expect(isCoverageIntact(a)).toBe(false);
+    expect(effectiveProvenance(a)).toBeNull();
+    expect(author(a)).toBeNull();
+    expect(provenanceLevel(a)).toBe('unsigned');
   });
 
   function findCovers(prov: SemNode): SemNode | null {

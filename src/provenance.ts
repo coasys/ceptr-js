@@ -36,7 +36,7 @@
 import { type SemanticID, semeq } from './semantic-id.js';
 import {
   type SemNode, newRoot, newStr, newEmpty, findChild,
-  treeHash, shallowHash, hashCombine, nodeIndex,
+  shallowHash, hashCombine,
 } from './tree.js';
 import { SYMBOLS } from './base-defs.js';
 
@@ -171,7 +171,7 @@ function coveredSubtreeHash(node: SemNode): number {
  *
  * For 'edge' coverage: symbol + surface, plus — like the edge part of
  * signingPayload — the parent's content hash and this node's 1-indexed
- * position when it has a parent. A statement is bound to its place.
+ * identity (symbol + surface) when it has a parent, not to its siblings.
  *
  * For 'tree' coverage: symbol + surface + recursively all descendants,
  * where a descendant WITH its own provenance is replaced by nothing at
@@ -188,10 +188,10 @@ export function coveredHash(node: SemNode): string | null {
     h = coveredSubtreeHash(node);
   } else {
     h = shallowHash(node);
-    if (node.parent) {
-      h = hashCombine(h, treeHash(node.parent));
-      h = hashCombine(h, nodeIndex(node));
-    }
+    // A statement is bound to the identity of its parent (symbol + surface),
+    // not to the parent's other children: siblings said by other agents may
+    // come and go without breaking it.
+    if (node.parent) h = hashCombine(h, shallowHash(node.parent));
   }
   return h.toString(16);
 }
@@ -248,7 +248,9 @@ export function isCoverageIntact(node: SemNode): boolean {
  * someone's tree does not put words in their mouth.
  */
 export function effectiveProvenance(node: SemNode): SemNode | null {
-  if (node.provenance) return node.provenance;
+  // A claim whose stamped hash no longer fits what it covers vouches for
+  // nothing: readers see no author, no time, level unsigned.
+  if (node.provenance) return isCoverageIntact(node) ? node.provenance : null;
   let a = node.parent;
   while (a && !a.provenance) a = a.parent;
   if (!a) return null;
