@@ -273,6 +273,60 @@ const semMap = matchResultsToSemMap(results!, tree);
 | `/%SYMBOL` | Walk — find symbol anywhere in subtree |
 | `/<NAME:pattern>` | Capture group — capture matched nodes as NAME |
 
+## Agent-centric trees (provenance)
+
+A semantic tree says *what* is said. In an agent-centric system every statement also carries *who* said it, *when*, and *with what proof*. That extra layer is **provenance**.
+
+Provenance attaches to a node without being a child: `children`, paths, `childCount`, walks, hashes and matching never see it. It describes the edge from the node's parent to it (for a root: the whole tree). It is itself a semantic tree, so a semtrex can match it like any other tree. A tree with no provenance is still a valid tree — everything works as before.
+
+Provenance **inherits**: a node without its own uses its nearest ancestor's (`effectiveProvenance`). A signed tree covers its parts.
+
+```typescript
+import { newProvenance, setProvenance, author, signingPayload } from 'ceptr-js';
+
+const task = newRoot(TASK);
+setProvenance(task, newProvenance({
+  author: 'did:key:alice',          // agent id
+  time: '2026-12-10T09:00:00Z',     // ISO 8601 — a claim by the author
+  // via: 'host:example',           // optional: relaying host of an unsigned statement
+  // proof: { key, signature, anchor },  // optional attestation
+}));
+
+author(task);            // => 'did:key:alice'
+author(childAt(task,1)); // => 'did:key:alice' (inherited)
+signingPayload(task);    // => 'ceptr-prov|1|<hash>|did:key:alice|2026-12-10T09:00:00Z'
+```
+
+Symbols: `PROVENANCE` (TREE) with `AUTHOR`, `TIME`, optional `VIA`, optional `PROOF` (`PROOF_KEY`, `PROOF_SIGNATURE`, optional `PROOF_ANCHOR`). All fields are `CSTRING`s — the library treats them as opaque.
+
+`treeHash` never includes provenance — the hash names the content, so the same content said by two agents has one hash. `signingPayload(node)` is the deterministic string a signature covers: content hash + author + time, plus the parent's content hash and child index when the node has a parent (it binds the statement to its edge).
+
+### Provenance clauses in semtrex
+
+A `{...}` clause directly after a symbol/value/any atom constrains the *effective* provenance of the node that atom matches. Clauses combine with `,` = AND. `match`/`matchr` take an optional third argument `ctx?: ProvenanceContext` supplying `self`, `level(node)` and `hasRole(author, role)`.
+
+| Clause | Meaning |
+|---|---|
+| `{by:"did:key:alice"}` | effective author is this id |
+| `{by:$self}` | effective author is `ctx.self` |
+| `{by:@ROLE}` | `ctx.hasRole(author, "ROLE")` holds |
+| `{by:<NAME>}` | capture the author id under symbol NAME (`MatchResult.author`) |
+| `{level>=signed}` | provenance level at least `unsigned`/`hosted`/`signed`/`verified` |
+| `{at<"T"}` `{at>"T"}` `{at<="T"}` `{at>="T"}` | TIME string-compares against ISO 8601 `T` |
+
+A node with no effective provenance fails any `by`/`at` clause and passes `level>=unsigned`. `by:$self` without `ctx.self` and `by:@ROLE` without `ctx.hasRole` simply don't match. Default `level`: no provenance → `unsigned`; `VIA` without `PROOF` → `hosted`; `PROOF` present → `signed`; `verified` only comes from a caller-supplied `ctx.level`.
+
+```typescript
+// TASK said by alice, whose STATUS child was said by bob:
+match(parseSemtrex(sem, '/TASK{by:"did:key:alice"}/(TITLE,STATUS{by:"did:key:bob"})'), task);
+
+// at least 2 distinct members said "accept" — no counting inside the FSA:
+const results = matchr(parseSemtrex(sem, '/VOTES/<VOTE:VOTE="accept"{by:@MEMBER}>+'), votes, ctx);
+distinctAuthors(results!.flatMap(r => getMatchedNodes(votes, r))).length >= 2;
+```
+
+Deliberately left out: no cryptography (the library never signs or verifies; `verified` is the host's call via `ctx.level`), `TIME` is a claim not a fact, and no counting inside the FSA (`distinctAuthors` works on collected nodes).
+
 ## Architecture
 
 ```

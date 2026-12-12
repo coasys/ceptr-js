@@ -18,6 +18,7 @@ index.ts  (public API)
   ├── tree.ts              ← semantic tree nodes
   ├── sem-table.ts         ← definition registry
   ├── base-defs.ts         ← built-in symbols & structures
+  ├── provenance.ts        ← agent-centric layer (who/when/proof)
   ├── semtrex-types.ts     ← FSA state types
   ├── semtrex-parser.ts    ← string → semtrex tree
   ├── semtrex-fsa.ts       ← semtrex tree → NFA
@@ -32,6 +33,8 @@ semantic-id
      │
    tree ← sem-table ← base-defs
      │         │
+     │   provenance
+     │    │    │
 semtrex-types  │
      │         │
 semtrex-parser─┘
@@ -67,10 +70,19 @@ interface SemNode {
   surface: Surface;       // number | string | boolean | SemanticID | Uint8Array | null
   children: SemNode[];
   parent: SemNode | null;
+  provenance: SemNode | null; // optional PROVENANCE tree — see below
 }
 ```
 
 Trees are ordered — child position matters. Paths are 1-indexed arrays of child positions (e.g. `[1, 2, 3]` = first child → its second child → its third child).
+
+### Provenance (agent-centric layer)
+
+A semantic tree says *what* is said; provenance says *who* said it, *when*, and *with what proof*. `node.provenance` holds a detached `PROVENANCE` subtree (`AUTHOR`, `TIME`, optional `VIA`, optional `PROOF` with `PROOF_KEY`/`PROOF_SIGNATURE`/`PROOF_ANCHOR`) describing the edge from the node's parent to it — or, on a root, the whole tree.
+
+Provenance is deliberately **not a child**: `children`, paths, `childCount`, `walk`/`nextInWalk`, `treeHash` and matching all ignore it. Serializations round-trip it (a `provenance` key in JSON; the high bit of the binary childCount word flags an appended provenance subtree — trees without provenance serialize byte-identically). `clone` copies it. `effectiveProvenance(node)` inherits the nearest ancestor's, so a signed tree covers its parts.
+
+`treeHash` excludes provenance (the hash names the content); `signingPayload(node)` is the deterministic string a signature would cover: `ceptr-prov|1|<contentHash>|<author>|<time>[|<parentContentHash>|<childIndex>]`. There is no cryptography in the library — `PROOF_*` fields are opaque strings and `ProvenanceLevel` (`unsigned` < `hosted` < `signed` < `verified`) is only raised past `signed` by a caller-supplied `ProvenanceContext.level`. `TIME` is a claim by the author, not a fact.
 
 ### SemTable (definition registry)
 
@@ -113,6 +125,7 @@ Tokenizes and parses a semtrex string into a tree of `SEMTREX_*` nodes. The gram
 - Sequences, alternation, repetition (`+`, `*`, `?`)
 - Descent (`/`), walk (`%`), negation (`~`, `!`)
 - Symbol sets (`{A,B}`), capture groups (`<NAME:pattern>`)
+- Provenance clauses (`atom{by:...,level>=...,at<...}`) — see below
 
 ### FSA builder (semtrex-fsa.ts)
 
@@ -141,6 +154,10 @@ Executes the NFA against a target tree. Two entry points:
 
 The matcher maintains a backtracking stack for split states and tracks group boundaries to produce capture results.
 
+#### Provenance clauses
+
+A `{...}` clause directly after a symbol/value/any atom constrains the *effective* provenance of the node the atom consumes. It parses to a `SEMTREX_PROVENANCE` child of the literal node (`SEMTREX_BY_LITERAL` / `BY_SELF` / `BY_ROLE` / `BY_CAPTURE` / `LEVEL_MIN` / `TIME_CMP` children), rides on the consuming `SState` as `state.prov`, and is checked in `checkProv` when the state matches. Braces stay unambiguous: `{` at atom start is a symbol set, after `=` a value set, after a complete atom a provenance clause. `match`/`matchr` accept an optional `ProvenanceContext`; `by:<LABEL>` records a point capture surfaced as `MatchResult.author`.
+
 ### Replace (semtrex-replace.ts)
 
 Utilities for working with match results:
@@ -156,6 +173,7 @@ Utilities for working with match results:
 | `tree.ts` | ~250 | SemNode CRUD, navigation, paths, serialization, walking |
 | `sem-table.ts` | ~100 | Symbol/structure definition registry |
 | `base-defs.ts` | ~120 | Built-in system symbols and structures |
+| `provenance.ts` | ~190 | Provenance trees, levels, context type, signing payload |
 | `semtrex-types.ts` | ~60 | FSA state types and transition constants |
 | `semtrex-parser.ts` | ~600 | Tokenizer and recursive-descent parser |
 | `semtrex-fsa.ts` | ~260 | Thompson NFA construction |
