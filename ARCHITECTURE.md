@@ -78,11 +78,13 @@ Trees are ordered — child position matters. Paths are 1-indexed arrays of chil
 
 ### Provenance (agent-centric layer)
 
-A semantic tree says *what* is said; provenance says *who* said it, *when*, and *with what proof*. `node.provenance` holds a detached `PROVENANCE` subtree (`AUTHOR`, `TIME`, optional `VIA`, optional `PROOF` with `PROOF_KEY`/`PROOF_SIGNATURE`/`PROOF_ANCHOR`) describing the edge from the node's parent to it — or, on a root, the whole tree.
+A semantic tree says *what* is said; provenance says *who* said it, *when*, and *with what proof*. `node.provenance` holds a detached `PROVENANCE` subtree (`AUTHOR`, `TIME`, optional `COVERS` + `COVERED_HASH`, optional `VIA`, optional `PROOF` with `PROOF_KEY`/`PROOF_SIGNATURE`/`PROOF_ANCHOR`) describing the edge from the node's parent to it — or, on a root, the whole tree.
 
-Provenance is deliberately **not a child**: `children`, paths, `childCount`, `walk`/`nextInWalk`, `treeHash` and matching all ignore it. Serializations round-trip it (a `provenance` key in JSON; the high bit of the binary childCount word flags an appended provenance subtree — trees without provenance serialize byte-identically). `clone` copies it. `effectiveProvenance(node)` inherits the nearest ancestor's, so a signed tree covers its parts.
+Provenance is deliberately **not a child**: `children`, paths, `childCount`, `walk`/`nextInWalk`, `treeHash` and matching all ignore it. Serializations round-trip it (a `provenance` key in JSON; the high bit of the binary childCount word flags an appended provenance subtree — trees without provenance serialize byte-identically). `clone` copies it.
 
-`treeHash` excludes provenance (the hash names the content); `signingPayload(node)` is the deterministic string a signature would cover: `ceptr-prov|1|<contentHash>|<author>|<time>[|<parentContentHash>|<childIndex>]`. There is no cryptography in the library — `PROOF_*` fields are opaque strings and `ProvenanceLevel` (`unsigned` < `hosted` < `signed` < `verified`) is only raised past `signed` by a caller-supplied `ProvenanceContext.level`. `TIME` is a claim by the author, not a fact.
+A provenance covers exactly what its signature covers. `COVERS edge` (the default) is a statement: the author vouches for the node's symbol, surface and place under its parent — never its descendants. `COVERS tree` is an expression: the author also vouches for every descendant that has no provenance of its own. `coveredHash(node)` hashes exactly the covered content — for `tree`, a descendant with its own provenance contributes nothing, so grafted statements cannot change it. `seal(node)` stamps `COVERED_HASH`; `effectiveProvenance(node)` returns the node's own provenance, else the nearest ancestor's only when that ancestor has `COVERS tree`, a `COVERED_HASH`, and a `coveredHash` that still equals it — never through an `edge`, a missing hash, or a broken one. `provenanceSource` reports `'own'|'covered'|'none'`; `isCoverageIntact` reports whether a seal still matches; a broken seal forces `provenanceLevel` to `unsigned` even under a caller-supplied `ctx.level`.
+
+`treeHash` excludes provenance (the hash names the content); `signingPayload(node)` is the deterministic string a signature would cover: `ceptr-prov|2|<covers>|<coveredHash>|<author>|<time>`. The library computes and compares hashes; it never verifies signatures — `PROOF_*` fields are opaque strings, and `ProvenanceLevel` (`unsigned` < `hosted` < `signed` < `verified`) is only raised past `signed` by a caller-supplied `ProvenanceContext.level`. `TIME` is a claim by the author, not a fact.
 
 ### SemTable (definition registry)
 
@@ -125,7 +127,7 @@ Tokenizes and parses a semtrex string into a tree of `SEMTREX_*` nodes. The gram
 - Sequences, alternation, repetition (`+`, `*`, `?`)
 - Descent (`/`), walk (`%`), negation (`~`, `!`)
 - Symbol sets (`{A,B}`), capture groups (`<NAME:pattern>`)
-- Provenance clauses (`atom{by:...,level>=...,at<...}`) — see below
+- Provenance clauses (`atom{by:...,own,level>=...,at<...}`) — see below
 
 ### FSA builder (semtrex-fsa.ts)
 
@@ -156,7 +158,7 @@ The matcher maintains a backtracking stack for split states and tracks group bou
 
 #### Provenance clauses
 
-A `{...}` clause directly after a symbol/value/any atom constrains the *effective* provenance of the node the atom consumes. It parses to a `SEMTREX_PROVENANCE` child of the literal node (`SEMTREX_BY_LITERAL` / `BY_SELF` / `BY_ROLE` / `BY_CAPTURE` / `LEVEL_MIN` / `TIME_CMP` children), rides on the consuming `SState` as `state.prov`, and is checked in `checkProv` when the state matches. Braces stay unambiguous: `{` at atom start is a symbol set, after `=` a value set, after a complete atom a provenance clause. `match`/`matchr` accept an optional `ProvenanceContext`; `by:<LABEL>` records a point capture surfaced as `MatchResult.author`.
+A `{...}` clause directly after a symbol/value/any atom constrains the *effective* provenance of the node the atom consumes. It parses to a `SEMTREX_PROVENANCE` child of the literal node (`SEMTREX_BY_LITERAL` / `BY_SELF` / `BY_ROLE` / `BY_CAPTURE` / `BY_PARENT` / `OWN` / `LEVEL_MIN` / `TIME_CMP` children), rides on the consuming `SState` as `state.prov`, and is checked in `checkProv` when the state matches. `by:^` compares the node's effective author against its parent's; `own` requires the node to carry its own provenance. Level checks run `gatedLevel`: coverage is checked first — a broken seal on the node or its nearest provenance-bearing ancestor forces `unsigned` — then `ctx.level` is asked. Braces stay unambiguous: `{` at atom start is a symbol set, after `=` a value set, after a complete atom a provenance clause. `match`/`matchr` accept an optional `ProvenanceContext`; `by:<LABEL>` records a point capture surfaced as `MatchResult.author`.
 
 ### Replace (semtrex-replace.ts)
 
@@ -173,11 +175,11 @@ Utilities for working with match results:
 | `tree.ts` | ~250 | SemNode CRUD, navigation, paths, serialization, walking |
 | `sem-table.ts` | ~100 | Symbol/structure definition registry |
 | `base-defs.ts` | ~120 | Built-in system symbols and structures |
-| `provenance.ts` | ~190 | Provenance trees, levels, context type, signing payload |
+| `provenance.ts` | ~340 | Provenance trees, coverage seal, levels, context type, signing payload |
 | `semtrex-types.ts` | ~60 | FSA state types and transition constants |
-| `semtrex-parser.ts` | ~600 | Tokenizer and recursive-descent parser |
+| `semtrex-parser.ts` | ~640 | Tokenizer and recursive-descent parser |
 | `semtrex-fsa.ts` | ~260 | Thompson NFA construction |
-| `semtrex-match.ts` | ~300 | Backtracking tree matcher |
+| `semtrex-match.ts` | ~330 | Backtracking tree matcher |
 | `semtrex-replace.ts` | ~80 | Tree rewriting from match results |
 | `index.ts` | ~50 | Re-exports public API |
 

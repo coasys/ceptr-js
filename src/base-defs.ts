@@ -78,6 +78,8 @@ export const SYMBOLS = {
   PROOF_KEY:                  sysSymbol(65),
   PROOF_SIGNATURE:            sysSymbol(66),
   PROOF_ANCHOR:               sysSymbol(67),
+  COVERS:                     sysSymbol(68),
+  COVERED_HASH:               sysSymbol(69),
   // Semtrex provenance clause symbols
   SEMTREX_PROVENANCE:         sysSymbol(70),
   SEMTREX_BY_LITERAL:         sysSymbol(71),
@@ -86,6 +88,8 @@ export const SYMBOLS = {
   SEMTREX_BY_CAPTURE:         sysSymbol(74),
   SEMTREX_LEVEL_MIN:          sysSymbol(75),
   SEMTREX_TIME_CMP:           sysSymbol(76),
+  SEMTREX_OWN:                sysSymbol(77),
+  SEMTREX_BY_PARENT:          sysSymbol(78),
 } as const;
 
 /**
@@ -161,6 +165,8 @@ export function registerBaseDefs(sem: SemTable): SemTable {
     [SYMBOLS.PROOF_KEY,          'PROOF_KEY',          STRUCTURES.CSTRING],
     [SYMBOLS.PROOF_SIGNATURE,    'PROOF_SIGNATURE',    STRUCTURES.CSTRING],
     [SYMBOLS.PROOF_ANCHOR,       'PROOF_ANCHOR',       STRUCTURES.CSTRING],
+    [SYMBOLS.COVERS,             'COVERS',             STRUCTURES.CSTRING],
+    [SYMBOLS.COVERED_HASH,       'COVERED_HASH',       STRUCTURES.CSTRING],
     // Semtrex provenance clauses
     [SYMBOLS.SEMTREX_PROVENANCE, 'SEMTREX_PROVENANCE', STRUCTURES.TREE],
     [SYMBOLS.SEMTREX_BY_LITERAL, 'SEMTREX_BY_LITERAL', STRUCTURES.CSTRING],
@@ -169,6 +175,8 @@ export function registerBaseDefs(sem: SemTable): SemTable {
     [SYMBOLS.SEMTREX_BY_CAPTURE, 'SEMTREX_BY_CAPTURE', STRUCTURES.SYMBOL],
     [SYMBOLS.SEMTREX_LEVEL_MIN,  'SEMTREX_LEVEL_MIN',  STRUCTURES.CSTRING],
     [SYMBOLS.SEMTREX_TIME_CMP,   'SEMTREX_TIME_CMP',   STRUCTURES.TREE],
+    [SYMBOLS.SEMTREX_OWN,        'SEMTREX_OWN',        STRUCTURES.NULL_STRUCTURE],
+    [SYMBOLS.SEMTREX_BY_PARENT,  'SEMTREX_BY_PARENT',  STRUCTURES.NULL_STRUCTURE],
   ];
   for (const [symId, label, structId] of symDefs) {
     (sem as any).ensureContext(symId.context);

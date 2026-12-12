@@ -8,7 +8,7 @@ import {
 } from '../src/semtrex-parser.js';
 import { match, matchr, getMatchBySymbol, getMatchedNodes } from '../src/semtrex-match.js';
 import {
-  newProvenance, setProvenance, distinctAuthors, type ProvenanceContext,
+  newProvenance, setProvenance, seal, distinctAuthors, type ProvenanceContext,
 } from '../src/provenance.js';
 
 const ALICE = 'did:key:alice';
@@ -32,13 +32,14 @@ function sym(sem: SemTable, name: string): SemanticID {
   return sem.symbolByName(name)!;
 }
 
-/** TASK said by alice, TITLE inherited, STATUS said by bob. */
+/** TASK sealed by alice (COVERED: TITLE inherited), STATUS said by bob. */
 function makeTask(sem: SemTable): SemNode {
   const task = newRoot(sym(sem, 'TASK'));
-  setProvenance(task, newProvenance({ author: ALICE, time: T1 }));
+  setProvenance(task, newProvenance({ author: ALICE, time: T1, covers: 'tree' }));
   newStr(task, sym(sem, 'TITLE'), 'Ship it');
   const status = newStr(task, sym(sem, 'STATUS'), 'done');
   setProvenance(status, newProvenance({ author: BOB, time: T2 }));
+  seal(task);
   return task;
 }
 

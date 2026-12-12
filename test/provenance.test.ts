@@ -11,6 +11,7 @@ import {
   newProvenance, setProvenance, getProvenance,
   effectiveProvenance, provenanceField, author, time,
   provenanceLevel, levelAtLeast, signingPayload,
+  seal, coveredHash,
 } from '../src/provenance.js';
 
 const ALICE = 'did:key:alice';
@@ -113,20 +114,24 @@ function provenanceFieldMutate(prov: SemNode): void {
 }
 
 describe('effectiveProvenance', () => {
-  it('inherits the nearest ancestor provenance', () => {
+  it('inherits through an intact sealed tree provenance', () => {
     const task = makeTask();
     const title = childAt(task, 1)!;
     const status = childAt(task, 2)!;
 
     expect(effectiveProvenance(title)).toBeNull();
 
-    setProvenance(task, newProvenance({ author: ALICE, time: '2026-12-01T00:00:00Z' }));
+    // the child's own provenance is attached before sealing: a node
+    // with its own provenance is outside the covered set, so it does
+    // not change the covered hash
+    setProvenance(status, newProvenance({ author: BOB, time: '2026-12-02T00:00:00Z' }));
+    setProvenance(task, newProvenance({ author: ALICE, time: '2026-12-01T00:00:00Z', covers: 'tree' }));
+    seal(task);
     expect(effectiveProvenance(title)).toBe(getProvenance(task));
     expect(author(title)).toBe(ALICE);
     expect(time(title)).toBe('2026-12-01T00:00:00Z');
 
     // the child's own provenance shadows the ancestor's
-    setProvenance(status, newProvenance({ author: BOB, time: '2026-12-02T00:00:00Z' }));
     expect(author(status)).toBe(BOB);
     expect(author(title)).toBe(ALICE);
     expect(author(task)).toBe(ALICE);
@@ -145,12 +150,13 @@ describe('provenanceLevel', () => {
     expect(provenanceLevel(task)).toBe('hosted');
 
     setProvenance(task, newProvenance({
-      author: ALICE, time: '2026-12-01T00:00:00Z',
+      author: ALICE, time: '2026-12-01T00:00:00Z', covers: 'tree',
       proof: { key: 'k', signature: 's' },
     }));
+    seal(task);
     expect(provenanceLevel(task)).toBe('signed');
 
-    // descendants inherit the level
+    // descendants covered by the sealed tree inherit the level
     expect(provenanceLevel(childAt(task, 1)!)).toBe('signed');
   });
 
@@ -175,33 +181,33 @@ describe('hashing and signing', () => {
     expect(treeHash(task2)).toBe(h);
   });
 
-  it('signingPayload is deterministic and binds content+author+time', () => {
+  it('signingPayload is deterministic and binds covers+hash+author+time', () => {
     const task = makeTask();
     expect(signingPayload(task)).toBeNull();
 
     setProvenance(task, newProvenance({ author: ALICE, time: '2026-12-01T00:00:00Z' }));
     const p1 = signingPayload(task)!;
     expect(p1).toBe(signingPayload(task));
-    expect(p1).toContain(treeHash(task).toString(16));
+    expect(p1).toContain('edge'); // default coverage kind
+    expect(p1).toContain(coveredHash(task));
     expect(p1).toContain(ALICE);
     expect(p1).toContain('2026-12-01T00:00:00Z');
-    expect(p1.split('|')).toHaveLength(5); // no parent part on a root
+    expect(p1.split('|')).toHaveLength(6); // ceptr-prov|2|covers|coveredHash|author|time
   });
 
-  it('signingPayload includes parent hash and child index', () => {
+  it('signingPayload binds the edge through the covered hash', () => {
     const task = makeTask();
     const status = childAt(task, 2)!;
     setProvenance(status, newProvenance({ author: BOB, time: '2026-12-02T00:00:00Z' }));
 
     const p = signingPayload(status)!;
-    expect(p).toContain(treeHash(status).toString(16));
-    expect(p).toContain(treeHash(task).toString(16));
-    expect(p.endsWith('|2')).toBe(true); // status is child index 2
+    expect(p).toContain(coveredHash(status)); // hash binds parent content + index
 
     // same statement at a different edge signs a different payload
     const other = makeTask();
     setProvenance(childAt(other, 1)!, newProvenance({ author: BOB, time: '2026-12-02T00:00:00Z' }));
     expect(signingPayload(childAt(other, 1)!)).not.toBe(p);
+    expect(coveredHash(childAt(other, 1)!)).not.toBe(coveredHash(status));
   });
 });
 
@@ -268,9 +274,11 @@ describe('treeToString', () => {
 describe('worked example: a STATUS said by a different agent', () => {
   it('attributes each node to its own speaker', () => {
     const task = makeTask();
-    setProvenance(task, newProvenance({ author: ALICE, time: '2026-12-10T09:00:00Z' }));
     const status = childAt(task, 2)!;
+    // bob's statement attaches before alice seals — it is outside her coverage
     setProvenance(status, newProvenance({ author: BOB, time: '2026-12-11T10:00:00Z' }));
+    setProvenance(task, newProvenance({ author: ALICE, time: '2026-12-10T09:00:00Z', covers: 'tree' }));
+    seal(task);
 
     // alice said the TASK, bob said the STATUS, alice covers the TITLE
     expect(author(task)).toBe(ALICE);

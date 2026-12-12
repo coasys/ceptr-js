@@ -279,27 +279,37 @@ A semantic tree says *what* is said. In an agent-centric system every statement 
 
 Provenance attaches to a node without being a child: `children`, paths, `childCount`, walks, hashes and matching never see it. It describes the edge from the node's parent to it (for a root: the whole tree). It is itself a semantic tree, so a semtrex can match it like any other tree. A tree with no provenance is still a valid tree — everything works as before.
 
-Provenance **inherits**: a node without its own uses its nearest ancestor's (`effectiveProvenance`). A signed tree covers its parts.
+A provenance covers exactly what its signature covers. Its `COVERS` field picks one of two kinds:
+
+- `COVERS edge` — a **statement**. The author vouches for this node only: its symbol, its surface, and its place under its parent. Never for its descendants. This is the default when `COVERS` is absent.
+- `COVERS tree` — a signed **expression**. The author vouches for this node and for every descendant that has no provenance of its own.
+
+`coveredHash(node)` is the deterministic hash of the covered content. For `edge` it binds the node (symbol and surface) to the identity of its parent (symbol and surface), not to its siblings, so statements by other agents can be added next to it. A claim whose stamped hash no longer fits vouches for nothing: no author, no time, level `unsigned`. For `tree` it covers the whole subtree, except that a descendant with its own provenance is replaced by nothing — it is a separate statement, so adding or removing it does not change the hash. Child order of covered children counts. `seal(node)` stamps `COVERED_HASH = coveredHash(node)` into the provenance — call it before signing.
+
+A node without its own provenance inherits only through an intact sealed tree: `effectiveProvenance` walks to the nearest provenance-bearing ancestor and requires `COVERS tree`, a `COVERED_HASH`, and `coveredHash` still equal to it. An `edge` provenance never covers descendants. A missing or stale hash never does either — grafting an unsigned node under someone's signed tree does not read as "said by" them. `provenanceSource(node)` reports `'own' | 'covered' | 'none'`; `isCoverageIntact(node)` reports whether its own seal still matches.
 
 ```typescript
-import { newProvenance, setProvenance, author, signingPayload } from 'ceptr-js';
+import { newProvenance, setProvenance, seal, author, signingPayload } from 'ceptr-js';
 
 const task = newRoot(TASK);
 setProvenance(task, newProvenance({
   author: 'did:key:alice',          // agent id
   time: '2026-12-10T09:00:00Z',     // ISO 8601 — a claim by the author
+  covers: 'tree',                   // optional: 'edge' | 'tree' (default 'edge')
   // via: 'host:example',           // optional: relaying host of an unsigned statement
   // proof: { key, signature, anchor },  // optional attestation
 }));
+newStr(task, TITLE, 'Build semtrex');
+seal(task);                         // stamps COVERED_HASH — then sign signingPayload(task)
 
 author(task);            // => 'did:key:alice'
-author(childAt(task,1)); // => 'did:key:alice' (inherited)
-signingPayload(task);    // => 'ceptr-prov|1|<hash>|did:key:alice|2026-12-10T09:00:00Z'
+author(childAt(task,1)); // => 'did:key:alice' (covered by the sealed tree)
+signingPayload(task);    // => 'ceptr-prov|2|tree|<coveredHash>|did:key:alice|2026-12-10T09:00:00Z'
 ```
 
-Symbols: `PROVENANCE` (TREE) with `AUTHOR`, `TIME`, optional `VIA`, optional `PROOF` (`PROOF_KEY`, `PROOF_SIGNATURE`, optional `PROOF_ANCHOR`). All fields are `CSTRING`s — the library treats them as opaque.
+Symbols: `PROVENANCE` (TREE) with `AUTHOR`, `TIME`, optional `COVERS` and `COVERED_HASH`, optional `VIA`, optional `PROOF` (`PROOF_KEY`, `PROOF_SIGNATURE`, optional `PROOF_ANCHOR`). All fields are `CSTRING`s — the library treats them as opaque.
 
-`treeHash` never includes provenance — the hash names the content, so the same content said by two agents has one hash. `signingPayload(node)` is the deterministic string a signature covers: content hash + author + time, plus the parent's content hash and child index when the node has a parent (it binds the statement to its edge).
+`treeHash` never includes provenance — the hash names the content, so the same content said by two agents has one hash. `signingPayload(node)` is the deterministic string a signature covers: `ceptr-prov|2|<covers>|<coveredHash>|<author>|<time>`. The library computes the covered hash and compares it against `COVERED_HASH`; verifying that a signature actually signs the payload stays with the caller.
 
 ### Provenance clauses in semtrex
 
@@ -311,10 +321,12 @@ A `{...}` clause directly after a symbol/value/any atom constrains the *effectiv
 | `{by:$self}` | effective author is `ctx.self` |
 | `{by:@ROLE}` | `ctx.hasRole(author, "ROLE")` holds |
 | `{by:<NAME>}` | capture the author id under symbol NAME (`MatchResult.author`) |
+| `{by:^}` | effective author equals the parent node's (e.g. "this field was said by the creator of the record") |
+| `{own}` | the node carries its own provenance, not an inherited one |
 | `{level>=signed}` | provenance level at least `unsigned`/`hosted`/`signed`/`verified` |
 | `{at<"T"}` `{at>"T"}` `{at<="T"}` `{at>="T"}` | TIME string-compares against ISO 8601 `T` |
 
-A node with no effective provenance fails any `by`/`at` clause and passes `level>=unsigned`. `by:$self` without `ctx.self` and `by:@ROLE` without `ctx.hasRole` simply don't match. Default `level`: no provenance → `unsigned`; `VIA` without `PROOF` → `hosted`; `PROOF` present → `signed`; `verified` only comes from a caller-supplied `ctx.level`.
+A node with no effective provenance fails any `by`/`at` clause and passes `level>=unsigned`. `by:$self` without `ctx.self` and `by:@ROLE` without `ctx.hasRole` simply don't match. Default `level`: no provenance → `unsigned`; `VIA` without `PROOF` → `hosted`; `PROOF` present → `signed`; `verified` only comes from a caller-supplied `ctx.level`. A broken seal (COVERED_HASH no longer matches the covered content) is always `unsigned` — for the sealed node and for anything that would inherit through it — even when `ctx.level` is supplied.
 
 ```typescript
 // TASK said by alice, whose STATUS child was said by bob:
