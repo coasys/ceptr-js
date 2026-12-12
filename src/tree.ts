@@ -16,12 +16,18 @@ export interface SemNode {
   surface: Surface;
   children: SemNode[];
   parent: SemNode | null;
+  /**
+   * Optional provenance tree (PROVENANCE symbol) describing the edge from
+   * this node's parent to it — who said it, when, with what proof.
+   * Not a child: children, paths, walks and matching never see it.
+   */
+  provenance: SemNode | null;
 }
 
 // --- Creation ---
 
 function makeNode(parent: SemNode | null, symbol: SemanticID, surface: Surface): SemNode {
-  const node: SemNode = { symbol, surface, children: [], parent };
+  const node: SemNode = { symbol, surface, children: [], parent, provenance: null };
   if (parent) {
     parent.children.push(node);
   }
@@ -137,6 +143,7 @@ export function clone(node: SemNode): SemNode {
     surface: cloneSurface(node.surface),
     children: [],
     parent: null,
+    provenance: node.provenance ? clone(node.provenance) : null,
   };
   for (const child of node.children) {
     const cc = clone(child);
@@ -326,7 +333,11 @@ const enum SurfaceTag {
  * Serialize a tree to a compact binary format.
  *
  * Wire format per node:
- *   [symbol: 12 bytes (3×i32)] [childCount: u32] [surfaceTag: u8] [surface bytes] [children...]
+ *   [symbol: 12 bytes (3×i32)] [childCount: u32] [surfaceTag: u8] [surface bytes] [children...] [provenance?]
+ *
+ * The high bit of childCount marks that a serialized provenance subtree
+ * follows the children. Trees without provenance serialize byte-identically
+ * to before this extension (childCount stays under 2^31, flag is 0).
  */
 export function treeSerialize(node: SemNode): Uint8Array {
   const parts: Uint8Array[] = [];
@@ -343,6 +354,8 @@ export function treeSerialize(node: SemNode): Uint8Array {
   return result;
 }
 
+const PROVENANCE_FLAG = 0x80000000; // high bit of the serialized childCount word
+
 function serializeNode(node: SemNode, parts: Uint8Array[]): void {
   // Symbol (12 bytes) + childCount (4 bytes) = 16 byte header
   const header = new ArrayBuffer(16);
@@ -350,7 +363,7 @@ function serializeNode(node: SemNode, parts: Uint8Array[]): void {
   hv.setInt32(0, node.symbol.context);
   hv.setInt32(4, node.symbol.semtype);
   hv.setInt32(8, node.symbol.id);
-  hv.setUint32(12, node.children.length);
+  hv.setUint32(12, node.children.length | (node.provenance ? PROVENANCE_FLAG : 0));
   parts.push(new Uint8Array(header));
 
   // Surface
@@ -359,6 +372,11 @@ function serializeNode(node: SemNode, parts: Uint8Array[]): void {
   // Children
   for (const c of node.children) {
     serializeNode(c, parts);
+  }
+
+  // Provenance (appended after children, only when present)
+  if (node.provenance) {
+    serializeNode(node.provenance, parts);
   }
 }
 
@@ -421,7 +439,9 @@ function deserializeNode(data: Uint8Array, offset: { value: number }, parent: Se
   const context = view.getInt32(0);
   const semtype = view.getInt32(4);
   const id = view.getInt32(8);
-  const childCount = view.getUint32(12);
+  const rawCount = view.getUint32(12);
+  const hasProvenance = (rawCount & PROVENANCE_FLAG) !== 0;
+  const childCount = rawCount & ~PROVENANCE_FLAG;
   offset.value += 16;
 
   const surface = deserializeSurface(data, offset);
@@ -431,10 +451,15 @@ function deserializeNode(data: Uint8Array, offset: { value: number }, parent: Se
     surface,
     children: [],
     parent,
+    provenance: null,
   };
 
   for (let i = 0; i < childCount; i++) {
     node.children.push(deserializeNode(data, offset, node));
+  }
+
+  if (hasProvenance) {
+    node.provenance = deserializeNode(data, offset, null);
   }
 
   return node;
@@ -488,16 +513,27 @@ export interface SemTableLike {
   getSymbolLabel(sid: SemanticID): string | undefined;
 }
 
+export interface TreeToStringOptions {
+  /** Also print each node's provenance as a #-marked pseudo-child. */
+  provenance?: boolean;
+}
+
 /** Human-readable tree dump (like _t2s). */
-export function treeToString(node: SemNode, sem?: SemTableLike, indent = 0): string {
+export function treeToString(node: SemNode, sem?: SemTableLike, indent = 0, opts?: TreeToStringOptions): string {
   const label = sem?.getSymbolLabel(node.symbol) ?? `${node.symbol.context}:${node.symbol.semtype}:${node.symbol.id}`;
   const surfStr = node.surface !== null ? `:${formatSurface(node.surface)}` : '';
   const prefix = '  '.repeat(indent);
+  const showProv = opts?.provenance === true && node.provenance !== null;
   let s = `${prefix}(${label}${surfStr}`;
-  if (node.children.length > 0) {
+  if (node.children.length > 0 || showProv) {
     s += '\n';
+    // '#' marks provenance as an annotation, not a real child
+    if (showProv) {
+      const provStr = treeToString(node.provenance!, sem, indent + 1, opts);
+      s += `${'  '.repeat(indent + 1)}#${provStr.trimStart()}\n`;
+    }
     for (const c of node.children) {
-      s += treeToString(c, sem, indent + 1) + '\n';
+      s += treeToString(c, sem, indent + 1, opts) + '\n';
     }
     s += `${prefix})`;
   } else {
@@ -522,6 +558,7 @@ export interface SemNodeJSON {
   label?: string;
   surface?: number | string | boolean | SemanticID | number[];
   children?: SemNodeJSON[];
+  provenance?: SemNodeJSON;
 }
 
 /** Convert tree to a plain JSON-serializable object. */
@@ -538,6 +575,9 @@ export function treeToJSON(node: SemNode, sem?: SemTableLike): SemNodeJSON {
   }
   if (node.children.length > 0) {
     result.children = node.children.map(c => treeToJSON(c, sem));
+  }
+  if (node.provenance) {
+    result.provenance = treeToJSON(node.provenance, sem);
   }
   return result;
 }
@@ -557,11 +597,15 @@ export function treeFromJSON(json: SemNodeJSON, parent: SemNode | null = null): 
     surface,
     children: [],
     parent,
+    provenance: null,
   };
   if (json.children) {
     for (const childJson of json.children) {
       node.children.push(treeFromJSON(childJson, node));
     }
+  }
+  if (json.provenance) {
+    node.provenance = treeFromJSON(json.provenance);
   }
   return node;
 }
@@ -641,7 +685,7 @@ function parseTreeNode(ctx: ParseCtx, parent: SemNode | null): SemNode {
     surface = parseSurface(ctx);
   }
 
-  const node: SemNode = { symbol, surface, children: [], parent };
+  const node: SemNode = { symbol, surface, children: [], parent, provenance: null };
   if (parent) {
     parent.children.push(node);
   }

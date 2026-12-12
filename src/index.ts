@@ -15,6 +15,7 @@ export {
 // --- Semantic tree ---
 export {
   type SemNode, type Surface, type SemTableLike, type SemTableForParse, type SemNodeJSON,
+  type TreeToStringOptions,
   newNode, newInt, newStr, newSym, newRoot, newEmpty,
   childAt, getParent, root, nextSibling, nodeIndex, childCount,
   getPath, getByPath, pathEqual,
@@ -24,6 +25,15 @@ export {
   treeToString, treeToJSON, treeFromJSON, treeFromString,
   walk, nextInWalk,
 } from './tree.js';
+
+// --- Provenance (agent-centric layer) ---
+export {
+  PROVENANCE_LEVELS, type ProvenanceLevel, type ProvenanceContext,
+  type ProvenanceProof, type NewProvenanceOptions,
+  newProvenance, setProvenance, getProvenance,
+  effectiveProvenance, provenanceField, author, time,
+  provenanceLevel, levelAtLeast, signingPayload,
+} from './provenance.js';
 
 // --- Definition registry ---
 export { SemTable, type SymbolDef, type StructureDef } from './sem-table.js';
