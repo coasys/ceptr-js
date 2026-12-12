@@ -58,6 +58,24 @@ function append(a: PatchTarget[], b: PatchTarget[]): PatchTarget[] {
   return [...a, ...b];
 }
 
+/**
+ * Pick out the SEMTREX_PROVENANCE clause child (if any) of an atom node,
+ * clone it onto the state, and return the remaining child — the descend
+ * pattern — or null.
+ */
+function takeProv(t: SemNode, s: SState, from: number): SemNode | null {
+  let descend: SemNode | null = null;
+  for (let i = from; i <= childCount(t); i++) {
+    const c = childAt(t, i)!;
+    if (semeq(c.symbol, SYMBOLS.SEMTREX_PROVENANCE)) {
+      s.prov = clone(c);
+    } else {
+      descend = c;
+    }
+  }
+  return descend;
+}
+
 function buildFA(t: SemNode, level: number, stateCount: { count: number }): FAFragment {
   const sym = t.symbol;
   const c = childCount(t);
@@ -74,6 +92,7 @@ function buildFA(t: SemNode, level: number, stateCount: { count: number }): FAFr
     if (semeq(v.symbol, SYMBOLS.SEMTREX_VALUE_SET)) flags |= LITERAL_SET;
 
     s.data = { kind: 'value', value: { flags, values: clone(v) } };
+    takeProv(t, s, 2);
     s.transition = level;
     return { start: s, outputs: list1(s, 'out') };
   }
@@ -91,10 +110,13 @@ function buildFA(t: SemNode, level: number, stateCount: { count: number }): FAFr
 
     s.data = { kind: 'symbol', symbol: { flags, symbols: clone(v) } };
 
-    if (c > 1) {
+    // Remaining children: at most one provenance clause and one descend pattern
+    const descend = takeProv(t, s, 2);
+
+    if (descend) {
       // Has child pattern to match after descending
       s.transition = TransitionDown;
-      const inner = buildFA(childAt(t, 2)!, level - 1, stateCount);
+      const inner = buildFA(descend, level - 1, stateCount);
       s.out = inner.start;
       return { start: s, outputs: inner.outputs };
     } else {
@@ -108,9 +130,11 @@ function buildFA(t: SemNode, level: number, stateCount: { count: number }): FAFr
     const s = createState(StateType.Any);
     stateCount.count++;
 
-    if (c > 0) {
+    const descend = takeProv(t, s, 1);
+
+    if (descend) {
       s.transition = TransitionDown;
-      const inner = buildFA(childAt(t, 1)!, level - 1, stateCount);
+      const inner = buildFA(descend, level - 1, stateCount);
       s.out = inner.start;
       return { start: s, outputs: inner.outputs };
     } else {
