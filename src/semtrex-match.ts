@@ -49,6 +49,7 @@ interface BranchPoint {
   cursor: SemNode | null;
   path: number[];
   groups: GroupCapture[];
+  openGroups: GroupCapture[];
   // For Walk states:
   walkNode: SemNode | null;
   walkRoot: SemNode | null;
@@ -238,6 +239,7 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
           cursor: cursor,
           path: cursor ? getPath(cursor) : [],
           groups: cloneGroups(groups),
+          openGroups: cloneGroups(openGroupStack),
           walkNode: null,
           walkRoot: null,
         });
@@ -298,6 +300,7 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
           cursor: cursor,
           path: getPath(cursor),
           groups: cloneGroups(groups),
+          openGroups: cloneGroups(openGroupStack),
           walkNode: cursor,
           walkRoot: cursor,
         });
@@ -329,7 +332,7 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
     while (stack.length > 0) {
       const bp = stack.pop()!;
       groups = bp.groups;
-      openGroupStack = [];
+      openGroupStack = bp.openGroups;
 
       if (bp.state.type === StateType.Walk && bp.walkNode) {
         // Advance walk cursor to next node in DFS
@@ -342,6 +345,7 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
             cursor: nextWalk,
             path: getPath(nextWalk),
             groups: cloneGroups(groups),
+            openGroups: cloneGroups(openGroupStack),
             walkNode: nextWalk,
             walkRoot: bp.walkRoot,
           });
