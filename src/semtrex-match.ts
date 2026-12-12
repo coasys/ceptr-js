@@ -19,6 +19,7 @@ import { SYMBOLS } from './base-defs.js';
 import {
   type ProvenanceContext, type ProvenanceLevel,
   effectiveProvenance, provenanceField, provenanceLevel, levelAtLeast,
+  author, isCoverageIntact,
 } from './provenance.js';
 import {
   type SState, StateType, TransitionDown, TransitionNone,
@@ -143,6 +144,24 @@ interface ProvCapture {
 }
 
 /**
+ * The level a clause sees, gated on coverage first: a broken seal on
+ * the node itself or on the nearest provenance-bearing ancestor forces
+ * 'unsigned' — only then is ctx.level asked. A caller's level function
+ * can raise or lower an honest claim, but it cannot rescue a broken one.
+ */
+function gatedLevel(node: SemNode, ctx: ProvenanceContext | undefined): ProvenanceLevel {
+  let n: SemNode | null = node;
+  while (n) {
+    if (n.provenance) {
+      if (!isCoverageIntact(n)) return 'unsigned';
+      break;
+    }
+    n = n.parent;
+  }
+  return ctx?.level ? ctx.level(node) : provenanceLevel(node);
+}
+
+/**
  * Check a state's provenance clause (if any) against the effective
  * provenance of the tree node the state is matching.
  *
@@ -180,8 +199,16 @@ function checkProv(
     } else if (semeq(s, SYMBOLS.SEMTREX_BY_CAPTURE)) {
       if (authorStr === null) return { ok: false, captures: [] };
       captures.push({ symbol: clause.surface as SemanticID, author: authorStr });
+    } else if (semeq(s, SYMBOLS.SEMTREX_BY_PARENT)) {
+      const parent = getParent(node);
+      const parentAuthor = parent ? author(parent) : null;
+      if (authorStr === null || parentAuthor === null || authorStr !== parentAuthor) {
+        return { ok: false, captures: [] };
+      }
+    } else if (semeq(s, SYMBOLS.SEMTREX_OWN)) {
+      if (node.provenance === null) return { ok: false, captures: [] };
     } else if (semeq(s, SYMBOLS.SEMTREX_LEVEL_MIN)) {
-      const actual = ctx?.level ? ctx.level(node) : provenanceLevel(node);
+      const actual = gatedLevel(node, ctx);
       if (!levelAtLeast(actual, clause.surface as ProvenanceLevel)) {
         return { ok: false, captures: [] };
       }

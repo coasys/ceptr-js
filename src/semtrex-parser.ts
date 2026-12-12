@@ -22,7 +22,8 @@
  *   any          = "." provClause?
  *   postfix      = "+" | "*" | "?"
  *   provClause   = "{" provTest ("," provTest)* "}"
- *   provTest     = "by" ":" (STRING | "$" "self" | "@" LABEL | "<" LABEL ">")
+ *   provTest     = "by" ":" (STRING | "$" "self" | "@" LABEL | "<" LABEL ">" | "^")
+ *                | "own"
  *                | "level" ">" "=" ("unsigned" | "hosted" | "signed" | "verified")
  *                | "at" ("<" | ">") "="? STRING
  *   LABEL        = [a-zA-Z_][a-zA-Z0-9_]*
@@ -67,6 +68,7 @@ export enum TokenType {
   COLON = 'COLON',
   DOLLAR = 'DOLLAR',
   AT = 'AT',
+  CARET = 'CARET',
   LABEL = 'LABEL',
   INT = 'INT',
   FLOAT = 'FLOAT',
@@ -114,6 +116,7 @@ export function tokenize(input: string): Token[] {
       ':': TokenType.COLON,
       '$': TokenType.DOLLAR,
       '@': TokenType.AT,
+      '^': TokenType.CARET,
     };
 
     // Check for != (bang-eq) vs ! (bang)
@@ -556,12 +559,18 @@ class Parser {
   }
 
   /**
-   * provTest = "by" ":" (STRING | "$" "self" | "@" LABEL | "<" LABEL ">")
+   * provTest = "by" ":" (STRING | "$" "self" | "@" LABEL | "<" LABEL ">" | "^")
+   *          | "own"
    *          | "level" ">" "=" LABEL
    *          | "at" ("<" | ">") "="? STRING
    */
   private parseProvTest(prov: SemNode): void {
     const t = this.peek();
+    if (t.type === TokenType.LABEL && t.value === 'own') {
+      this.advance();
+      newEmpty(prov, SYMBOLS.SEMTREX_OWN);
+      return;
+    }
     if (t.type === TokenType.LABEL && t.value === 'by') {
       this.advance();
       this.expect(TokenType.COLON);
@@ -601,9 +610,15 @@ class Parser {
    *   $self      -> SEMTREX_BY_SELF
    *   @ROLE      -> SEMTREX_BY_ROLE (role name in surface)
    *   <LABEL>    -> SEMTREX_BY_CAPTURE (capture symbol in surface)
+   *   ^          -> SEMTREX_BY_PARENT (same effective author as the parent node)
    */
   private parseByOperand(prov: SemNode): void {
     const t = this.peek();
+    if (t.type === TokenType.CARET) {
+      this.advance();
+      newEmpty(prov, SYMBOLS.SEMTREX_BY_PARENT);
+      return;
+    }
     if (t.type === TokenType.STRING_LIT) {
       this.advance();
       newNode(prov, SYMBOLS.SEMTREX_BY_LITERAL, t.value);
@@ -904,6 +919,12 @@ function dumpProvTest(node: SemNode, sem: SemTable): string {
   if (semeq(s, SYMBOLS.SEMTREX_TIME_CMP)) {
     const t = childAt(node, 1);
     return 'at' + node.surface + dumpValue(t?.surface);
+  }
+  if (semeq(s, SYMBOLS.SEMTREX_OWN)) {
+    return 'own';
+  }
+  if (semeq(s, SYMBOLS.SEMTREX_BY_PARENT)) {
+    return 'by:^';
   }
   return '?';
 }
