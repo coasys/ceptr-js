@@ -41,6 +41,7 @@ interface GroupCapture {
   startPath: number[];
   startNode: SemNode | null;
   endNode: SemNode | null;
+  consumedAtOpen: number;
   children: GroupCapture[];
 }
 
@@ -50,6 +51,7 @@ interface BranchPoint {
   path: number[];
   groups: GroupCapture[];
   openGroups: GroupCapture[];
+  consumed: number;
   // For Walk states:
   walkNode: SemNode | null;
   walkRoot: SemNode | null;
@@ -184,6 +186,7 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
   let cursor: SemNode | null = tree;
   let groups: GroupCapture[] = [];
   let openGroupStack: GroupCapture[] = [];
+  let consumed = 0;         // nodes consumed so far — for detecting empty groups
 
   while (state) {
     if (state.type === StateType.Match) {
@@ -206,6 +209,7 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
         }
         const next = advanceCursor(cursor, state.transition);
         cursor = next;
+        consumed++;
         state = state.out;
         break;
       }
@@ -217,6 +221,7 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
         }
         const next = advanceCursor(cursor, state.transition);
         cursor = next;
+        consumed++;
         state = state.out;
         break;
       }
@@ -228,6 +233,7 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
         }
         const next = advanceCursor(cursor, state.transition);
         cursor = next;
+        consumed++;
         state = state.out;
         break;
       }
@@ -240,6 +246,7 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
           path: cursor ? getPath(cursor) : [],
           groups: cloneGroups(groups),
           openGroups: cloneGroups(openGroupStack),
+          consumed: consumed,
           walkNode: null,
           walkRoot: null,
         });
@@ -256,6 +263,7 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
           startPath: cursor ? getPath(cursor) : [],
           startNode: cursor,
           endNode: null,
+          consumedAtOpen: consumed,
           children: [],
         };
         openGroupStack.push(capture);
@@ -265,7 +273,9 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
 
       case StateType.GroupClose: {
         const capture = openGroupStack.pop();
-        if (capture) {
+        // A group whose body consumed no node matched nothing — drop it
+        // rather than emit a capture covering one sibling.
+        if (capture && consumed !== capture.consumedAtOpen) {
           capture.endNode = cursor;
           // Count siblings matched
           if (openGroupStack.length > 0) {
@@ -301,6 +311,7 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
           path: getPath(cursor),
           groups: cloneGroups(groups),
           openGroups: cloneGroups(openGroupStack),
+          consumed: consumed,
           walkNode: cursor,
           walkRoot: cursor,
         });
@@ -315,7 +326,9 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
           // Inner matched, so NOT fails
           if (!backtrack()) return { matched: false, groups: [] };
         } else {
-          // Inner didn't match, NOT succeeds — advance via out1
+          // Inner didn't match, NOT succeeds — the covered node counts as
+          // consumed so a group wrapping only a ~ pattern isn't empty.
+          consumed++;
           state = state.out1;
         }
         continue;
@@ -333,6 +346,7 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
       const bp = stack.pop()!;
       groups = bp.groups;
       openGroupStack = bp.openGroups;
+      consumed = bp.consumed;
 
       if (bp.state.type === StateType.Walk && bp.walkNode) {
         // Advance walk cursor to next node in DFS
@@ -346,6 +360,7 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
             path: getPath(nextWalk),
             groups: cloneGroups(groups),
             openGroups: cloneGroups(openGroupStack),
+            consumed: consumed,
             walkNode: nextWalk,
             walkRoot: bp.walkRoot,
           });
