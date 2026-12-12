@@ -209,6 +209,11 @@ function buildFA(t: SemNode, level: number, stateCount: { count: number }): FAFr
 
     const closeState = createState(StateType.GroupClose);
     stateCount.count++;
+    // The close's out edge carries the transition from the group's level to
+    // whatever follows, so a group that ends deeper than its level pops the
+    // cursor back for the rest of the pattern (C leaves this edge
+    // TransitionNone and fails such continuations — deliberate fix).
+    closeState.transition = level;
     closeState.data = { kind: 'groupClose', groupClose: { openState } };
 
     patch(inner.outputs, closeState, level);

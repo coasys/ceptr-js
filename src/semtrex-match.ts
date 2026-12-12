@@ -282,6 +282,12 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
             groups.push(capture);
           }
         }
+        // Carry the close's out-edge transition: when the group's body left
+        // the cursor deeper than the following state (e.g. a group wrapping
+        // a descent, then a sibling pattern), the pop recorded on this edge
+        // moves the cursor back up. C keeps this edge TransitionNone and
+        // fails those continuations — deliberate fix beyond C.
+        cursor = transitionPath(cursor, state.transition);
         state = state.out;
         break;
       }
