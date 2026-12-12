@@ -169,9 +169,9 @@ function coveredSubtreeHash(node: SemNode): number {
  * The deterministic hash of exactly what the node's provenance covers,
  * as a hex string (the COVERED_HASH value seal() writes).
  *
- * For 'edge' coverage: symbol + surface, plus — like the edge part of
- * signingPayload — the parent's content hash and this node's 1-indexed
- * identity (symbol + surface) when it has a parent, not to its siblings.
+ * For 'edge' coverage: symbol + surface, plus the parent's identity
+ * (its symbol + surface) when the node has a parent. Siblings and the
+ * position among them are not part of it.
  *
  * For 'tree' coverage: symbol + surface + recursively all descendants,
  * where a descendant WITH its own provenance is replaced by nothing at
