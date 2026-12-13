@@ -69,6 +69,23 @@ export const SYMBOLS = {
   SEMANTIC_LINK:              sysSymbol(51),
   USAGE:                      sysSymbol(52),
   REPLACEMENT_VALUE:          sysSymbol(53),
+  // Provenance symbols (agent-centric layer: who said it, when, with what proof)
+  PROVENANCE:                 sysSymbol(60),
+  AUTHOR:                     sysSymbol(61),
+  TIME:                       sysSymbol(62),
+  VIA:                        sysSymbol(63),
+  PROOF:                      sysSymbol(64),
+  PROOF_KEY:                  sysSymbol(65),
+  PROOF_SIGNATURE:            sysSymbol(66),
+  PROOF_ANCHOR:               sysSymbol(67),
+  // Semtrex provenance clause symbols
+  SEMTREX_PROVENANCE:         sysSymbol(70),
+  SEMTREX_BY_LITERAL:         sysSymbol(71),
+  SEMTREX_BY_SELF:            sysSymbol(72),
+  SEMTREX_BY_ROLE:            sysSymbol(73),
+  SEMTREX_BY_CAPTURE:         sysSymbol(74),
+  SEMTREX_LEVEL_MIN:          sysSymbol(75),
+  SEMTREX_TIME_CMP:           sysSymbol(76),
 } as const;
 
 /**
@@ -135,6 +152,23 @@ export function registerBaseDefs(sem: SemTable): SemTable {
     [SYMBOLS.SEMANTIC_LINK,      'SEMANTIC_LINK',      STRUCTURES.TREE],
     [SYMBOLS.USAGE,              'USAGE',              STRUCTURES.SYMBOL],
     [SYMBOLS.REPLACEMENT_VALUE,  'REPLACEMENT_VALUE',  STRUCTURES.TREE],
+    // Provenance
+    [SYMBOLS.PROVENANCE,         'PROVENANCE',         STRUCTURES.TREE],
+    [SYMBOLS.AUTHOR,             'AUTHOR',             STRUCTURES.CSTRING],
+    [SYMBOLS.TIME,               'TIME',               STRUCTURES.CSTRING],
+    [SYMBOLS.VIA,                'VIA',                STRUCTURES.CSTRING],
+    [SYMBOLS.PROOF,              'PROOF',              STRUCTURES.TREE],
+    [SYMBOLS.PROOF_KEY,          'PROOF_KEY',          STRUCTURES.CSTRING],
+    [SYMBOLS.PROOF_SIGNATURE,    'PROOF_SIGNATURE',    STRUCTURES.CSTRING],
+    [SYMBOLS.PROOF_ANCHOR,       'PROOF_ANCHOR',       STRUCTURES.CSTRING],
+    // Semtrex provenance clauses
+    [SYMBOLS.SEMTREX_PROVENANCE, 'SEMTREX_PROVENANCE', STRUCTURES.TREE],
+    [SYMBOLS.SEMTREX_BY_LITERAL, 'SEMTREX_BY_LITERAL', STRUCTURES.CSTRING],
+    [SYMBOLS.SEMTREX_BY_SELF,    'SEMTREX_BY_SELF',    STRUCTURES.NULL_STRUCTURE],
+    [SYMBOLS.SEMTREX_BY_ROLE,    'SEMTREX_BY_ROLE',    STRUCTURES.CSTRING],
+    [SYMBOLS.SEMTREX_BY_CAPTURE, 'SEMTREX_BY_CAPTURE', STRUCTURES.SYMBOL],
+    [SYMBOLS.SEMTREX_LEVEL_MIN,  'SEMTREX_LEVEL_MIN',  STRUCTURES.CSTRING],
+    [SYMBOLS.SEMTREX_TIME_CMP,   'SEMTREX_TIME_CMP',   STRUCTURES.TREE],
   ];
   for (const [symId, label, structId] of symDefs) {
     (sem as any).ensureContext(symId.context);

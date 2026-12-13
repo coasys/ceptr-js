@@ -17,6 +17,10 @@ import {
 } from './tree.js';
 import { SYMBOLS } from './base-defs.js';
 import {
+  type ProvenanceContext, type ProvenanceLevel,
+  effectiveProvenance, provenanceField, provenanceLevel, levelAtLeast,
+} from './provenance.js';
+import {
   type SState, StateType, TransitionDown, TransitionNone,
   isTransitionPop, isTransitionNext,
   LITERAL_NOT, LITERAL_SET,
@@ -31,6 +35,8 @@ export interface MatchResult {
   path: number[];
   siblingsCount: number;
   children: MatchResult[];
+  /** Author id captured by a `by:<LABEL>` provenance clause. */
+  author?: string;
 }
 
 // ---- Internal types ----
@@ -42,6 +48,7 @@ interface GroupCapture {
   startNode: SemNode | null;
   endNode: SemNode | null;
   children: GroupCapture[];
+  author?: string;
 }
 
 interface BranchPoint {
@@ -128,6 +135,72 @@ function surfaceEquals(a: unknown, b: unknown): boolean {
   return false;
 }
 
+// ---- Provenance clauses ----
+
+interface ProvCapture {
+  symbol: SemanticID;
+  author: string;
+}
+
+/**
+ * Check a state's provenance clause (if any) against the effective
+ * provenance of the tree node the state is matching.
+ *
+ * All clauses are AND-ed. A node with no effective provenance fails any
+ * by/at clause and passes level>=unsigned. Missing context capabilities
+ * (no ctx.self for $self, no ctx.hasRole for @ROLE) simply fail the
+ * clause — they never throw.
+ *
+ * Returns ok plus any by:<LABEL> author captures the clause produced.
+ */
+function checkProv(
+  state: SState,
+  node: SemNode,
+  ctx: ProvenanceContext | undefined,
+): { ok: boolean; captures: ProvCapture[] } {
+  const provTree = state.prov;
+  if (!provTree) return { ok: true, captures: [] };
+
+  const eff = effectiveProvenance(node);
+  const authorStr = eff ? provenanceField(eff, SYMBOLS.AUTHOR) : null;
+  const timeStr = eff ? provenanceField(eff, SYMBOLS.TIME) : null;
+  const captures: ProvCapture[] = [];
+
+  for (const clause of provTree.children) {
+    const s = clause.symbol;
+    if (semeq(s, SYMBOLS.SEMTREX_BY_LITERAL)) {
+      if (authorStr !== clause.surface) return { ok: false, captures: [] };
+    } else if (semeq(s, SYMBOLS.SEMTREX_BY_SELF)) {
+      if (ctx?.self === undefined || authorStr !== ctx.self) return { ok: false, captures: [] };
+    } else if (semeq(s, SYMBOLS.SEMTREX_BY_ROLE)) {
+      if (authorStr === null || ctx?.hasRole === undefined
+          || !ctx.hasRole(authorStr, clause.surface as string)) {
+        return { ok: false, captures: [] };
+      }
+    } else if (semeq(s, SYMBOLS.SEMTREX_BY_CAPTURE)) {
+      if (authorStr === null) return { ok: false, captures: [] };
+      captures.push({ symbol: clause.surface as SemanticID, author: authorStr });
+    } else if (semeq(s, SYMBOLS.SEMTREX_LEVEL_MIN)) {
+      const actual = ctx?.level ? ctx.level(node) : provenanceLevel(node);
+      if (!levelAtLeast(actual, clause.surface as ProvenanceLevel)) {
+        return { ok: false, captures: [] };
+      }
+    } else if (semeq(s, SYMBOLS.SEMTREX_TIME_CMP)) {
+      // ISO 8601 times compare correctly as strings
+      if (timeStr === null) return { ok: false, captures: [] };
+      const target = childAt(clause, 1)?.surface;
+      if (typeof target !== 'string') return { ok: false, captures: [] };
+      const op = clause.surface;
+      const cmp = timeStr < target ? -1 : timeStr > target ? 1 : 0;
+      if (op === '<' && cmp >= 0) return { ok: false, captures: [] };
+      if (op === '>' && cmp <= 0) return { ok: false, captures: [] };
+      if (op === '<=' && cmp > 0) return { ok: false, captures: [] };
+      if (op === '>=' && cmp < 0) return { ok: false, captures: [] };
+    }
+  }
+  return { ok: true, captures };
+}
+
 // ---- Cursor movement ----
 
 function cursorDown(cursor: SemNode): SemNode | null {
@@ -177,12 +250,35 @@ function cloneGroups(groups: GroupCapture[]): GroupCapture[] {
 
 // ---- Main match algorithm ----
 
-function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups: GroupCapture[] } {
+function doMatch(
+  startState: SState,
+  tree: SemNode,
+  ctx?: ProvenanceContext,
+): { matched: boolean; groups: GroupCapture[] } {
   const stack: BranchPoint[] = [];
   let state: SState | null = startState;
   let cursor: SemNode | null = tree;
   let groups: GroupCapture[] = [];
   let openGroupStack: GroupCapture[] = [];
+
+  // Record a by:<LABEL> author capture as a finished point capture —
+  // nested inside the innermost open group, else at top level.
+  const recordProvCapture = (node: SemNode, cap: ProvCapture): void => {
+    const gc: GroupCapture = {
+      uid: 0,
+      symbol: cap.symbol,
+      startPath: getPath(node),
+      startNode: node,
+      endNode: node,
+      children: [],
+      author: cap.author,
+    };
+    if (openGroupStack.length > 0) {
+      openGroupStack[openGroupStack.length - 1].children.push(gc);
+    } else {
+      groups.push(gc);
+    }
+  };
 
   while (state) {
     if (state.type === StateType.Match) {
@@ -203,6 +299,12 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
           if (!backtrack()) return { matched: false, groups: [] };
           continue;
         }
+        const prov = checkProv(state, cursor, ctx);
+        if (!prov.ok) {
+          if (!backtrack()) return { matched: false, groups: [] };
+          continue;
+        }
+        for (const cap of prov.captures) recordProvCapture(cursor, cap);
         const next = advanceCursor(cursor, state.transition);
         cursor = next;
         state = state.out;
@@ -214,6 +316,12 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
           if (!backtrack()) return { matched: false, groups: [] };
           continue;
         }
+        const prov = checkProv(state, cursor, ctx);
+        if (!prov.ok) {
+          if (!backtrack()) return { matched: false, groups: [] };
+          continue;
+        }
+        for (const cap of prov.captures) recordProvCapture(cursor, cap);
         const next = advanceCursor(cursor, state.transition);
         cursor = next;
         state = state.out;
@@ -225,6 +333,12 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
           if (!backtrack()) return { matched: false, groups: [] };
           continue;
         }
+        const prov = checkProv(state, cursor, ctx);
+        if (!prov.ok) {
+          if (!backtrack()) return { matched: false, groups: [] };
+          continue;
+        }
+        for (const cap of prov.captures) recordProvCapture(cursor, cap);
         const next = advanceCursor(cursor, state.transition);
         cursor = next;
         state = state.out;
@@ -307,7 +421,7 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
 
       case StateType.Not: {
         // Not: try to match inner pattern. If it matches, overall fails. If it fails, succeed.
-        const innerResult = doMatch(state.out!, cursor!);
+        const innerResult = doMatch(state.out!, cursor!, ctx);
         if (innerResult.matched) {
           // Inner matched, so NOT fails
           if (!backtrack()) return { matched: false, groups: [] };
@@ -395,12 +509,14 @@ function captureToResult(cap: GroupCapture, tree: SemNode): MatchResult {
   }
   if (siblingsCount <= 0) siblingsCount = 1;
 
-  return {
+  const result: MatchResult = {
     symbol: cap.symbol,
     path: cap.startPath,
     siblingsCount,
     children: cap.children.map(c => captureToResult(c, tree)),
   };
+  if (cap.author !== undefined) result.author = cap.author;
+  return result;
 }
 
 function countSiblingsBetween(start: SemNode, end: SemNode | null): number {
@@ -417,20 +533,31 @@ function countSiblingsBetween(start: SemNode, end: SemNode | null): number {
 
 /**
  * Test if a semtrex pattern matches a tree. Returns boolean.
+ *
+ * An optional ProvenanceContext supplies `self`, `level` and `hasRole`
+ * for `{...}` provenance clauses in the pattern; without one the
+ * documented defaults apply.
  */
-export function match(semtrex: SemNode, tree: SemNode): boolean {
+export function match(semtrex: SemNode, tree: SemNode, ctx?: ProvenanceContext): boolean {
   const { start } = makeFA(semtrex);
-  const result = doMatch(start, tree);
+  const result = doMatch(start, tree, ctx);
   return result.matched;
 }
 
 /**
  * Match a semtrex pattern against a tree, returning capture groups.
  * Returns null if no match.
+ *
+ * by:<LABEL> provenance captures appear as MatchResult entries whose
+ * `author` holds the captured author id.
  */
-export function matchr(semtrex: SemNode, tree: SemNode): MatchResult[] | null {
+export function matchr(
+  semtrex: SemNode,
+  tree: SemNode,
+  ctx?: ProvenanceContext,
+): MatchResult[] | null {
   const { start } = makeFA(semtrex);
-  const result = doMatch(start, tree);
+  const result = doMatch(start, tree, ctx);
   if (!result.matched) return null;
   return result.groups.map(g => captureToResult(g, tree));
 }

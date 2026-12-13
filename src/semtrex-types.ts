@@ -81,6 +81,12 @@ export interface SState {
   out1: SState | null;
   transition1: number;
   data: StateData;
+  /**
+   * Optional provenance clause (cloned SEMTREX_PROVENANCE subtree).
+   * Checked by the matcher against the effective provenance of the
+   * tree node this state consumes.
+   */
+  prov?: SemNode;
   _did: number; // for debugging/printing to prevent loops
 }
 

@@ -16,20 +16,33 @@
  *   siblings     = orExpr
  *   orExpr       = seqExpr ("|" seqExpr)*
  *   seqExpr      = element ("," element)*
- *   symbolMatch  = ["!"] LABEL | ["!"] "{" LABEL ("," LABEL)* "}"
- *   valueMatch   = LABEL ["!"] "=" value | LABEL ["!"] "={" value ("," value)* "}"
+ *   symbolMatch  = ["!"] LABEL provClause? | ["!"] "{" LABEL ("," LABEL)* "}" provClause?
+ *   valueMatch   = (LABEL ["!"] "=" value | LABEL ["!"] "={" value ("," value)* "}") provClause?
  *   value        = INT | FLOAT | "'" CHAR "'" | '"' STRING '"'
- *   any          = "."
+ *   any          = "." provClause?
  *   postfix      = "+" | "*" | "?"
+ *   provClause   = "{" provTest ("," provTest)* "}"
+ *   provTest     = "by" ":" (STRING | "$" "self" | "@" LABEL | "<" LABEL ">")
+ *                | "level" ">" "=" ("unsigned" | "hosted" | "signed" | "verified")
+ *                | "at" ("<" | ">") "="? STRING
  *   LABEL        = [a-zA-Z_][a-zA-Z0-9_]*
  *   INT          = [0-9]+
  *   FLOAT        = [0-9]+ "." [0-9]+
+ *
+ * A provClause constrains the provenance (who/when/how attested) of the
+ * tree node the atom matches; see provenance.ts. Braces are unambiguous
+ * here: a "{" at atom-start is a symbol set, after "=" a value set, and
+ * a "{" directly after a complete atom could only be a syntax error in
+ * the old grammar.
  */
 
 import { type SemanticID, semeq, NULL_SYMBOL } from './semantic-id.js';
 import { type SemNode, newRoot, newEmpty, newNode, newSym, newStr, newInt } from './tree.js';
 import { SYMBOLS } from './base-defs.js';
+import { PROVENANCE_LEVELS } from './provenance.js';
 import { SemTable } from './sem-table.js';
+
+const PROVENANCE_LEVEL_NAMES: ReadonlySet<string> = new Set(PROVENANCE_LEVELS);
 
 // ---- Tokenizer ----
 
@@ -52,6 +65,8 @@ export enum TokenType {
   LANGLE = 'LANGLE',
   RANGLE = 'RANGLE',
   COLON = 'COLON',
+  DOLLAR = 'DOLLAR',
+  AT = 'AT',
   LABEL = 'LABEL',
   INT = 'INT',
   FLOAT = 'FLOAT',
@@ -97,6 +112,8 @@ export function tokenize(input: string): Token[] {
       '<': TokenType.LANGLE,
       '>': TokenType.RANGLE,
       ':': TokenType.COLON,
+      '$': TokenType.DOLLAR,
+      '@': TokenType.AT,
     };
 
     // Check for != (bang-eq) vs ! (bang)
@@ -342,7 +359,7 @@ class Parser {
     // any: "."
     if (t.type === TokenType.DOT) {
       this.advance();
-      return newEmpty(null, SYMBOLS.SEMTREX_SYMBOL_ANY);
+      return this.maybeProv(newEmpty(null, SYMBOLS.SEMTREX_SYMBOL_ANY));
     }
 
     // parenthesized siblings: "(" siblings ")"
@@ -365,7 +382,7 @@ class Parser {
 
     // "{" — symbol set
     if (t.type === TokenType.LBRACE) {
-      return this.parseSymbolSet(false);
+      return this.maybeProv(this.parseSymbolSet(false));
     }
 
     throw new SemtrexParseError(`Unexpected token '${t.value}' in atom`, t.pos);
@@ -383,7 +400,7 @@ class Parser {
 
     // Check for value match: LABEL[!]= or LABEL[!]={
     if (this.peek().type === TokenType.BANG || this.peek().type === TokenType.EQ) {
-      return this.parseValueLiteral(sym, labelTok.pos);
+      return this.maybeProv(this.parseValueLiteral(sym, labelTok.pos));
     }
 
     // Symbol literal, possibly with children via /
@@ -391,6 +408,9 @@ class Parser {
     const litSymbol = isNot ? SYMBOLS.SEMTREX_SYMBOL_LITERAL_NOT : SYMBOLS.SEMTREX_SYMBOL_LITERAL;
     const litNode = newEmpty(null, litSymbol);
     newSym(litNode, SYMBOLS.SEMTREX_SYMBOL, sym);
+
+    // Provenance clause: LABEL{...}
+    this.maybeProv(litNode);
 
     // Check for descend: LABEL / child
     if (this.peek().type === TokenType.SLASH) {
@@ -466,7 +486,7 @@ class Parser {
     this.expect(TokenType.BANG);
 
     if (this.peek().type === TokenType.LBRACE) {
-      return this.parseSymbolSet(true);
+      return this.maybeProv(this.parseSymbolSet(true));
     }
 
     const labelTok = this.expect(TokenType.LABEL);
@@ -474,6 +494,9 @@ class Parser {
 
     const litNode = newEmpty(null, SYMBOLS.SEMTREX_SYMBOL_LITERAL_NOT);
     newSym(litNode, SYMBOLS.SEMTREX_SYMBOL, sym);
+
+    // Provenance clause: !LABEL{...}
+    this.maybeProv(litNode);
 
     // Check for descend
     if (this.peek().type === TokenType.SLASH) {
@@ -505,6 +528,111 @@ class Parser {
 
     this.expect(TokenType.RBRACE);
     return litNode;
+  }
+
+  /**
+   * Attach a provenance clause if a "{" directly follows the atom.
+   * provClause = "{" provTest ("," provTest)* "}"
+   */
+  private maybeProv(node: SemNode): SemNode {
+    if (this.peek().type === TokenType.LBRACE) {
+      this.parseProvenance(node);
+    }
+    return node;
+  }
+
+  /**
+   * Parse "{" provTest ("," provTest)* "}" into a SEMTREX_PROVENANCE
+   * child of the given atom node. Tests become clause children.
+   */
+  private parseProvenance(parent: SemNode): void {
+    this.expect(TokenType.LBRACE);
+    const prov = newEmpty(parent, SYMBOLS.SEMTREX_PROVENANCE);
+    this.parseProvTest(prov);
+    while (this.match(TokenType.COMMA)) {
+      this.parseProvTest(prov);
+    }
+    this.expect(TokenType.RBRACE);
+  }
+
+  /**
+   * provTest = "by" ":" (STRING | "$" "self" | "@" LABEL | "<" LABEL ">")
+   *          | "level" ">" "=" LABEL
+   *          | "at" ("<" | ">") "="? STRING
+   */
+  private parseProvTest(prov: SemNode): void {
+    const t = this.peek();
+    if (t.type === TokenType.LABEL && t.value === 'by') {
+      this.advance();
+      this.expect(TokenType.COLON);
+      this.parseByOperand(prov);
+      return;
+    }
+    if (t.type === TokenType.LABEL && t.value === 'level') {
+      this.advance();
+      this.expect(TokenType.RANGLE);
+      this.expect(TokenType.EQ);
+      const lvl = this.expect(TokenType.LABEL);
+      if (!PROVENANCE_LEVEL_NAMES.has(lvl.value)) {
+        throw new SemtrexParseError(`Unknown provenance level '${lvl.value}'`, lvl.pos);
+      }
+      newNode(prov, SYMBOLS.SEMTREX_LEVEL_MIN, lvl.value);
+      return;
+    }
+    if (t.type === TokenType.LABEL && t.value === 'at') {
+      this.advance();
+      const opTok = this.advance();
+      if (opTok.type !== TokenType.LANGLE && opTok.type !== TokenType.RANGLE) {
+        throw new SemtrexParseError(`Expected '<' or '>' after 'at' but got '${opTok.value}'`, opTok.pos);
+      }
+      let op = opTok.value;
+      if (this.match(TokenType.EQ)) op += '=';
+      const strTok = this.expect(TokenType.STRING_LIT);
+      const cmp = newNode(prov, SYMBOLS.SEMTREX_TIME_CMP, op);
+      newStr(cmp, SYMBOLS.TIME, strTok.value);
+      return;
+    }
+    throw new SemtrexParseError(`Unknown provenance clause '${t.value}'`, t.pos);
+  }
+
+  /**
+   * Operand of a "by:" clause:
+   *   "did:..."  -> SEMTREX_BY_LITERAL (author id string in surface)
+   *   $self      -> SEMTREX_BY_SELF
+   *   @ROLE      -> SEMTREX_BY_ROLE (role name in surface)
+   *   <LABEL>    -> SEMTREX_BY_CAPTURE (capture symbol in surface)
+   */
+  private parseByOperand(prov: SemNode): void {
+    const t = this.peek();
+    if (t.type === TokenType.STRING_LIT) {
+      this.advance();
+      newNode(prov, SYMBOLS.SEMTREX_BY_LITERAL, t.value);
+      return;
+    }
+    if (t.type === TokenType.DOLLAR) {
+      this.advance();
+      const name = this.expect(TokenType.LABEL);
+      if (name.value !== 'self') {
+        throw new SemtrexParseError(`Unknown provenance variable '$${name.value}'`, name.pos);
+      }
+      newEmpty(prov, SYMBOLS.SEMTREX_BY_SELF);
+      return;
+    }
+    if (t.type === TokenType.AT) {
+      this.advance();
+      const role = this.expect(TokenType.LABEL);
+      newNode(prov, SYMBOLS.SEMTREX_BY_ROLE, role.value);
+      return;
+    }
+    if (t.type === TokenType.LANGLE) {
+      this.advance();
+      const labelTok = this.expect(TokenType.LABEL);
+      const captureSym = this.resolveSymbol(labelTok.value, labelTok.pos);
+      this.expect(TokenType.RANGLE);
+      newNode(prov, SYMBOLS.SEMTREX_BY_CAPTURE, captureSym);
+      return;
+    }
+    throw new SemtrexParseError(`Expected provenance operand but got '${t.value}'`, t.pos);
   }
 
   /**
@@ -604,7 +732,7 @@ export function parseSemtrex(sem: SemTable, input: string): SemNode {
 
 // ---- Semtrex dump (tree → string) ----
 
-import { childAt } from './tree.js';
+import { childAt, findChild } from './tree.js';
 
 /**
  * Convert a semtrex tree back to its string representation.
@@ -640,18 +768,26 @@ function dumpSTNode(node: SemNode, sem: SemTable): string {
       symbolStr = '?';
     }
 
-    // Check for child pattern (descend)
-    const secondChild = childAt(node, 2);
-    if (secondChild) {
-      return symbolStr + '/' + dumpSTSiblings(secondChild, sem);
+    // Provenance clause and child pattern (descend) may follow
+    let provStr = '';
+    let descend: SemNode | null = null;
+    for (let i = 2; i <= node.children.length; i++) {
+      const c = childAt(node, i)!;
+      if (semeq(c.symbol, SYMBOLS.SEMTREX_PROVENANCE)) provStr = dumpProvClause(c, sem);
+      else descend = c;
     }
-    return symbolStr;
+    if (descend) {
+      return symbolStr + provStr + '/' + dumpSTSiblings(descend, sem);
+    }
+    return symbolStr + provStr;
   }
 
   // SEMTREX_VALUE_LITERAL / SEMTREX_VALUE_LITERAL_NOT
   if (semeq(s, SYMBOLS.SEMTREX_VALUE_LITERAL) || semeq(s, SYMBOLS.SEMTREX_VALUE_LITERAL_NOT)) {
     const isNot = semeq(s, SYMBOLS.SEMTREX_VALUE_LITERAL_NOT);
     const firstChild = childAt(node, 1)!;
+    const prov = findChild(node, SYMBOLS.SEMTREX_PROVENANCE);
+    const provStr = prov ? dumpProvClause(prov, sem) : '';
 
     if (semeq(firstChild.symbol, SYMBOLS.SEMTREX_VALUE_SET)) {
       // Value set: SYMBOL={v1,v2}
@@ -661,17 +797,18 @@ function dumpSTNode(node: SemNode, sem: SemTable): string {
         symName = sem.getSymbolLabel(c.symbol) ?? '?';
         vals.push(dumpValue(c.surface));
       }
-      return symName + (isNot ? '!=' : '=') + '{' + vals.join(',') + '}';
+      return symName + (isNot ? '!=' : '=') + '{' + vals.join(',') + '}' + provStr;
     }
 
     // Single value
     const symName = sem.getSymbolLabel(firstChild.symbol) ?? '?';
-    return symName + (isNot ? '!=' : '=') + dumpValue(firstChild.surface);
+    return symName + (isNot ? '!=' : '=') + dumpValue(firstChild.surface) + provStr;
   }
 
   // SEMTREX_SYMBOL_ANY
   if (semeq(s, SYMBOLS.SEMTREX_SYMBOL_ANY)) {
-    return '.';
+    const prov = findChild(node, SYMBOLS.SEMTREX_PROVENANCE);
+    return '.' + (prov ? dumpProvClause(prov, sem) : '');
   }
 
   // SEMTREX_SEQUENCE
@@ -739,4 +876,34 @@ function dumpValue(s: unknown): string {
   if (typeof s === 'string') return '"' + s + '"';
   if (typeof s === 'number') return String(s);
   return String(s);
+}
+
+/** Dump a SEMTREX_PROVENANCE subtree back to `{test,...}` clause syntax. */
+function dumpProvClause(node: SemNode, sem: SemTable): string {
+  return '{' + node.children.map(c => dumpProvTest(c, sem)).join(',') + '}';
+}
+
+function dumpProvTest(node: SemNode, sem: SemTable): string {
+  const s = node.symbol;
+  if (semeq(s, SYMBOLS.SEMTREX_BY_LITERAL)) {
+    return 'by:' + dumpValue(node.surface);
+  }
+  if (semeq(s, SYMBOLS.SEMTREX_BY_SELF)) {
+    return 'by:$self';
+  }
+  if (semeq(s, SYMBOLS.SEMTREX_BY_ROLE)) {
+    return 'by:@' + node.surface;
+  }
+  if (semeq(s, SYMBOLS.SEMTREX_BY_CAPTURE)) {
+    const name = sem.getSymbolLabel(node.surface as SemanticID) ?? '?';
+    return 'by:<' + name + '>';
+  }
+  if (semeq(s, SYMBOLS.SEMTREX_LEVEL_MIN)) {
+    return 'level>=' + node.surface;
+  }
+  if (semeq(s, SYMBOLS.SEMTREX_TIME_CMP)) {
+    const t = childAt(node, 1);
+    return 'at' + node.surface + dumpValue(t?.surface);
+  }
+  return '?';
 }
