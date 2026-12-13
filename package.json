@@ -22,5 +22,9 @@
     "typescript": "^5.7.0",
     "vitest": "^3.0.0"
   },
-  "license": "GPL-3.0"
+  "license": "GPL-3.0",
+  "files": [
+    "dist",
+    "src"
+  ]
 }
