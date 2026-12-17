@@ -12,8 +12,8 @@
 
 import { type SemanticID, semeq, NULL_SYMBOL } from './semantic-id.js';
 import {
-  type SemNode, childAt, childCount, getPath, getByPath, root,
-  nextSibling, nextInWalk, newEmpty, newNode, newInt, newSym,
+  type SemNode, childAt, getPath, getByPath,
+  nextSibling, newEmpty, newNode, newInt, newSym,
 } from './tree.js';
 import { SYMBOLS } from './base-defs.js';
 import {
@@ -39,9 +39,7 @@ interface GroupCapture {
   uid: number;
   symbol: SemanticID;
   startPath: number[];
-  startNode: SemNode | null;
   endPath: number[];
-  endNode: SemNode | null;
   children: GroupCapture[];
 }
 
@@ -132,20 +130,20 @@ function surfaceEquals(a: unknown, b: unknown): boolean {
 
 // ---- Cursor movement ----
 
-// The match cursor is an absolute path from the tree's real root, like in
-// C (where __transition operates on a cursor path and _t_get resolves it
-// against source_t, returning NULL for paths that run past a sibling
-// list's end). A path may point past the end of a sibling list — it
-// resolves to no node, but path arithmetic (pops) still works on it.
-// Using absolute paths throughout keeps the cursor consistent when the
-// tree being matched is a subtree that has a parent.
+// The match cursor is a path relative to the matched node, as in C: it
+// starts at [] and __transition operates on it, and _t_get(source_t,
+// cursor) resolves it, returning NULL for a path that runs past the end of
+// a sibling list. Such a path resolves to no node, but path arithmetic
+// (pops) still works on it. Because the cursor is relative, a match can
+// never leave the node it was started on.
 function transitionPath(path: number[], transition: number): number[] {
   if (transition === TransitionDown) {
     return [...path, 1];
   }
   if (isTransitionPop(transition)) {
     // popping always means also moving to next child after the pop
-    const p = path.slice(0, Math.max(0, path.length + transition));
+    if (path.length + transition < 0) throw new Error('semtrex: pop above the matched node');
+    const p = path.slice(0, path.length + transition);
     if (p.length) p[p.length - 1]++;
     return p;
   }
@@ -159,8 +157,8 @@ function transitionPath(path: number[], transition: number): number[] {
     p[p.length - 1]++;
     return p;
   }
-  // TransitionNone — the cursor does not move
-  return path;
+  if (transition !== TransitionNone) throw new Error(`semtrex: bad transition ${transition}`);
+  return path;  // TransitionNone: the cursor does not move
 }
 
 // ---- Clone group captures ----
@@ -174,27 +172,20 @@ function cloneGroups(groups: GroupCapture[]): GroupCapture[] {
 
 // ---- Main match algorithm ----
 
-function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups: GroupCapture[] } {
+function doMatch(startState: SState, tree: SemNode, startCursor: number[] = []): { matched: boolean; groups: GroupCapture[] } {
   const stack: BranchPoint[] = [];
   let state: SState | null = startState;
-  const treeRoot = root(tree);          // cursor paths are absolute
-  let cursor: number[] = getPath(tree);
+  const base = getPath(tree).length;   // to make walk paths relative to tree
+  let cursor: number[] = [...startCursor];
   let groups: GroupCapture[] = [];
   let openGroupStack: GroupCapture[] = [];
 
   while (state) {
-    const t = getByPath(treeRoot, cursor);
+    const t = getByPath(tree, cursor);
     if (state.type === StateType.Match) {
       return { matched: true, groups };
     }
 
-    if (!t && state.type !== StateType.GroupClose && state.type !== StateType.GroupOpen
-        && state.type !== StateType.Walk && state.type !== StateType.Split
-        && state.type !== StateType.Not && state.type !== StateType.Descend) {
-      // No more tree to match — try backtracking
-      if (!backtrack()) return { matched: false, groups: [] };
-      continue;
-    }
 
     switch (state.type) {
       case StateType.Symbol: {
@@ -254,9 +245,7 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
           // there, which semtrex_spec.h marks as broken (testMatchStar @todo);
           // we report the path with siblings 0, as that spec expects.
           startPath: [...cursor],
-          startNode: t,
           endPath: [],
-          endNode: null,
           children: [],
         };
         openGroupStack.push(capture);
@@ -270,7 +259,6 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
         // siblings 0 (C __fix gives p_end[d] - p[d] = 0 here).
         if (capture) {
           capture.endPath = [...cursor];
-          capture.endNode = t;
           // Count siblings matched
           if (openGroupStack.length > 0) {
             openGroupStack[openGroupStack.length - 1].children.push(capture);
@@ -321,7 +309,7 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
       case StateType.Not: {
         // Not: try to match inner pattern. If it matches, overall fails. If it fails, succeed.
         // ~X covers exactly one node, so it needs a node to cover.
-        const innerResult = t ? doMatch(state.out!, t) : { matched: true, groups: [] };
+        const innerResult = t ? doMatch(state.out!, tree, cursor) : { matched: true, groups: [] };
         if (innerResult.matched) {
           // Inner matched, so NOT fails
           if (!backtrack()) return { matched: false, groups: [] };
@@ -351,7 +339,7 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
         // Advance walk cursor to next node in DFS
         const nextWalk = nextInWalkWithin(bp.walkNode, bp.walkRoot!);
         if (nextWalk) {
-          cursor = getPath(nextWalk);
+          cursor = getPath(nextWalk).slice(base);
           // Push new walk point
           stack.push({
             state: bp.state,
@@ -399,27 +387,25 @@ function captureToResult(cap: GroupCapture, tree: SemNode): MatchResult {
   return {
     symbol: cap.symbol,
     path: cap.startPath,
-    siblingsCount: siblingsCount(cap, root(tree)),
+    siblingsCount: siblingsCount(cap),
     children: cap.children.map(c => captureToResult(c, tree)),
   };
 }
 
-// Number of siblings a group covered (C __fix). p is the start path, e the
-// cursor when the group closed, d the start's index inside its sibling list.
-// ceptr-rs uses the same rule (matcher.rs, close_group).
-function siblingsCount(cap: GroupCapture, treeRoot: SemNode): number {
-  const p = cap.startPath;
-  const e = cap.endPath;
-  const d = p.length - 1;
-  if (d < 0) return 1;                             // group on the root node
-  if (e.length <= d) {
-    // The cursor popped above the start's level: the group ran to the end
-    // of its parent (C: pc - p[d] + 1).
-    const parent = getByPath(treeRoot, p.slice(0, d));
-    return parent ? childCount(parent) - p[d] + 1 : 1;
+// Number of siblings a group covered (C __fix: p_end[d] - p[d]). p is the
+// start path, e the cursor when the group closed, d the start's index in
+// its sibling list. Because GroupClose carries the pop out of a descent, e
+// is always in p's sibling list (one past the end if the group ran to the
+// end of its parent), so this one expression covers every case, and gives
+// 0 for a group whose body consumed no node. ceptr-rs uses the same rule
+// (matcher.rs, sibling_count).
+function siblingsCount(cap: GroupCapture): number {
+  const p = cap.startPath, e = cap.endPath, d = p.length - 1;
+  if (d < 0) return 1;                             // group on the matched node itself
+  if (e.length !== p.length || e.slice(0, d).some((x, i) => x !== p[i])) {
+    throw new Error(`semtrex: group closed outside its sibling list (${p} -> ${e})`);
   }
-  if (e.length === p.length) return e[d] - p[d];  // 0 for a zero-width group
-  return e[d] - p[d] + 1;                          // ended inside the last covered node
+  return e[d] - p[d];
 }
 
 // ---- Public API ----
@@ -441,14 +427,7 @@ export function matchr(semtrex: SemNode, tree: SemNode): MatchResult[] | null {
   const { start } = makeFA(semtrex);
   const result = doMatch(start, tree);
   if (!result.matched) return null;
-  // The cursor is absolute inside the matcher, but results are reported
-  // relative to the matched node: every consumer (getMatchedNodes,
-  // embodyFromMatch, C's _t_get(match_tree, path)) resolves a path against
-  // the tree it matched. For a root this is the same as C's _t_get_path.
-  const base = getPath(tree).length;
-  const rel = (r: MatchResult): MatchResult =>
-    ({ ...r, path: r.path.slice(base), children: r.children.map(rel) });
-  return result.groups.map(g => rel(captureToResult(g, tree)));
+  return result.groups.map(g => captureToResult(g, tree));
 }
 
 /**
