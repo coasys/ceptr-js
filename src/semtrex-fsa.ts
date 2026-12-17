@@ -43,7 +43,8 @@ function patch(targets: PatchTarget[], dest: SState, level: number): void {
       if (t.state[trField] === 0
           && t.state.type !== StateType.Symbol
           && t.state.type !== StateType.Any
-          && t.state.type !== StateType.Value) {
+          && t.state.type !== StateType.Value
+          && !(t.state.type === StateType.Not && trField === 'transition1')) {
         t.state[trField] = TransitionNone;
       }
     }
@@ -236,6 +237,8 @@ function buildFA(t: SemNode, level: number, stateCount: { count: number }): FAFr
     if (c !== 1) throw new Error('Not must have 1 child');
     const s = createState(StateType.Not);
     stateCount.count++;
+    // ~X consumes one node, so its exit edge moves on like a literal's.
+    s.transition1 = level;
 
     const inner = buildFA(childAt(t, 1)!, level, stateCount);
     s.out = inner.start;

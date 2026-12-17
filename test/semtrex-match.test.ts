@@ -294,14 +294,16 @@ describe('Captures across matcher backtracking', () => {
     expect(results!.map(r => r.path)).toEqual([[1], [2], [3]]);
   });
 
-  it('drops a group whose body consumed no node', () => {
-    // TASK{B}: <c:COMMENT*> opens a group at B but matches nothing —
-    // no capture is reported.
+  it('reports a group whose body consumed no node with siblings 0', () => {
+    // TASK{B}: <c:COMMENT*> opens a group at B but matches nothing.
+    // C __fix reports it with SIBLINGS_COUNT 0; so do ceptr-js and ceptr-rs.
     const task = newRoot(sym(sem, 'TASK'));
     newEmpty(task, sym(sem, 'B'));
     const results = matchr(parseSemtrex(sem, '/TASK/<c:COMMENT*>'), task);
     expect(results).not.toBeNull();
-    expect(results!.length).toBe(0);
+    expect(results!.length).toBe(1);
+    expect(results![0].path).toEqual([1]);
+    expect(results![0].siblingsCount).toBe(0);
   });
 
   it('counts a successful ~ as covering the node', () => {
@@ -413,28 +415,27 @@ describe('Matching a subtree that has a parent', () => {
     return childAt(task, 1)!;
   }
 
-  it('captures inside the subtree with absolute paths', () => {
+  it('captures inside the subtree with paths relative to the matched node', () => {
     const results = matchr(parseSemtrex(sem, '/DEEP/<g:DEEPER/(A,B)>'), deepSubtree());
     expect(results).not.toBeNull();
-    expect(results![0].path).toEqual([1, 1]);
+    expect(results![0].path).toEqual([1]);
     expect(results![0].siblingsCount).toBe(1);
   });
 
   it('keeps group + sibling captures in a subtree', () => {
     const results = matchr(parseSemtrex(sem, '/DEEP/(<g:DEEPER>,<h:C>)'), deepSubtree());
-    expect(results!.map(r => r.path)).toEqual([[1, 1], [1, 2]]);
+    expect(results!.map(r => r.path)).toEqual([[1], [2]]);
   });
 
-  it('walk (%) in a subtree reports absolute paths', () => {
-    const results = matchr(parseSemtrex(sem, '/%<c:COMMENT>'), deepSubtree());
-    expect(results).not.toBeNull();
-    expect(results![0].path).toEqual([2, 1]);
+  it('walk (%) stays inside the subtree', () => {
+    // The only COMMENT is under TASK's A, outside the DEEP subtree.
+    expect(matchr(parseSemtrex(sem, '/%<c:COMMENT>'), deepSubtree())).toBeNull();
   });
 
   it('walk (%) in a subtree matches groups anywhere below', () => {
     const results = matchr(parseSemtrex(sem, '/%<g:DEEPER/(A,B)>'), deepSubtree());
     expect(results).not.toBeNull();
-    expect(results![0].path).toEqual([1, 1]);
+    expect(results![0].path).toEqual([1]);
   });
 });
 

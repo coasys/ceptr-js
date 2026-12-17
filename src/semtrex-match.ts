@@ -12,8 +12,8 @@
 
 import { type SemanticID, semeq, NULL_SYMBOL } from './semantic-id.js';
 import {
-  type SemNode, childAt, childCount, getPath, getByPath, pathEqual, root,
-  nextSibling, getParent, nextInWalk, newEmpty, newNode, newInt, newSym,
+  type SemNode, childAt, childCount, getPath, getByPath, root,
+  nextSibling, nextInWalk, newEmpty, newNode, newInt, newSym,
 } from './tree.js';
 import { SYMBOLS } from './base-defs.js';
 import {
@@ -42,7 +42,6 @@ interface GroupCapture {
   startNode: SemNode | null;
   endPath: number[];
   endNode: SemNode | null;
-  consumedAtOpen: number;
   children: GroupCapture[];
 }
 
@@ -52,7 +51,6 @@ interface BranchPoint {
   cursor: number[];       // saved cursor path (absolute; may point past a sibling list's end)
   groups: GroupCapture[];
   openGroups: GroupCapture[];
-  consumed: number;
   // For Walk states:
   walkNode: SemNode | null;
   walkRoot: SemNode | null;
@@ -183,7 +181,6 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
   let cursor: number[] = getPath(tree);
   let groups: GroupCapture[] = [];
   let openGroupStack: GroupCapture[] = [];
-  let consumed = 0;         // nodes consumed so far — for detecting empty groups
 
   while (state) {
     const t = getByPath(treeRoot, cursor);
@@ -206,7 +203,6 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
           continue;
         }
         cursor = transitionPath(cursor, state.transition);
-        consumed++;
         state = state.out;
         break;
       }
@@ -217,7 +213,6 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
           continue;
         }
         cursor = transitionPath(cursor, state.transition);
-        consumed++;
         state = state.out;
         break;
       }
@@ -228,7 +223,6 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
           continue;
         }
         cursor = transitionPath(cursor, state.transition);
-        consumed++;
         state = state.out;
         break;
       }
@@ -242,7 +236,6 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
           cursor: [...cursor],
           groups: cloneGroups(groups),
           openGroups: cloneGroups(openGroupStack),
-          consumed: consumed,
           walkNode: null,
           walkRoot: null,
         });
@@ -256,11 +249,14 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
         const capture: GroupCapture = {
           uid: state.data.groupOpen.uid,
           symbol: state.data.groupOpen.symbol,
-          startPath: t ? [...cursor] : [],
+          // The group starts at the cursor even when no node is there (a
+          // zero-width group at the end of a sibling list). C fails the match
+          // there, which semtrex_spec.h marks as broken (testMatchStar @todo);
+          // we report the path with siblings 0, as that spec expects.
+          startPath: [...cursor],
           startNode: t,
           endPath: [],
           endNode: null,
-          consumedAtOpen: consumed,
           children: [],
         };
         openGroupStack.push(capture);
@@ -270,9 +266,9 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
 
       case StateType.GroupClose: {
         const capture = openGroupStack.pop();
-        // A group whose body consumed no node matched nothing — drop it
-        // rather than emit a capture covering one sibling.
-        if (capture && consumed !== capture.consumedAtOpen) {
+        // A group whose body consumed no node is still reported, with
+        // siblings 0 (C __fix gives p_end[d] - p[d] = 0 here).
+        if (capture) {
           capture.endPath = [...cursor];
           capture.endNode = t;
           // Count siblings matched
@@ -315,7 +311,6 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
           cursor: [...cursor],
           groups: cloneGroups(groups),
           openGroups: cloneGroups(openGroupStack),
-          consumed: consumed,
           walkNode: t,
           walkRoot: t,
         });
@@ -325,14 +320,15 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
 
       case StateType.Not: {
         // Not: try to match inner pattern. If it matches, overall fails. If it fails, succeed.
-        const innerResult = t ? doMatch(state.out!, t) : { matched: false, groups: [] };
+        // ~X covers exactly one node, so it needs a node to cover.
+        const innerResult = t ? doMatch(state.out!, t) : { matched: true, groups: [] };
         if (innerResult.matched) {
           // Inner matched, so NOT fails
           if (!backtrack()) return { matched: false, groups: [] };
         } else {
-          // Inner didn't match, NOT succeeds — the covered node counts as
-          // consumed so a group wrapping only a ~ pattern isn't empty.
-          consumed++;
+          // Inner didn't match, NOT succeeds and consumes the node: move on
+          // with the out1 edge's transition, like a symbol literal does.
+          cursor = transitionPath(cursor, state.transition1);
           state = state.out1;
         }
         continue;
@@ -350,11 +346,10 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
       const bp = stack.pop()!;
       groups = bp.groups;
       openGroupStack = bp.openGroups;
-      consumed = bp.consumed;
 
       if (bp.walkNode) {
         // Advance walk cursor to next node in DFS
-        const nextWalk = nextInWalk(bp.walkNode);
+        const nextWalk = nextInWalkWithin(bp.walkNode, bp.walkRoot!);
         if (nextWalk) {
           cursor = getPath(nextWalk);
           // Push new walk point
@@ -364,8 +359,7 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
             cursor: [...cursor],
             groups: cloneGroups(groups),
             openGroups: cloneGroups(openGroupStack),
-            consumed: consumed,
-            walkNode: nextWalk,
+              walkNode: nextWalk,
             walkRoot: bp.walkRoot,
           });
           state = bp.state;
@@ -385,53 +379,47 @@ function doMatch(startState: SState, tree: SemNode): { matched: boolean; groups:
   }
 }
 
+// Depth-first successor of node that stays inside walkRoot's subtree, like
+// C's _t_path_walk(walk_root, ...). (nextInWalk alone would leave the
+// subtree and walk the rest of the tree.)
+function nextInWalkWithin(node: SemNode, walkRoot: SemNode): SemNode | null {
+  if (node.children.length > 0) return node.children[0];
+  let n: SemNode | null = node;
+  while (n && n !== walkRoot) {
+    const sib = nextSibling(n);
+    if (sib) return sib;
+    n = n.parent;
+  }
+  return null;
+}
+
 // ---- Convert GroupCapture to MatchResult ----
 
 function captureToResult(cap: GroupCapture, tree: SemNode): MatchResult {
-  let siblingsCount = 0;
-  // d indexes the start node's position within its sibling list (C __fix)
-  const d = cap.startPath.length - 1;
-  if (d < 0) {
-    siblingsCount = 1;
-  } else if (cap.endNode) {
-    if (cap.endPath.length > d) {
-      siblingsCount = cap.endPath[d] - cap.startPath[d];
-    } else {
-      // End cursor sits above the start's level — estimate count
-      siblingsCount = countSiblingsBetween(cap.startNode!, cap.endNode);
-    }
-  } else {
-    // End cursor points at no node. Count to the end of the sibling list
-    // (C __fix: pc - p[d] + 1) only when the end path provably sits one
-    // past the end of the start's own sibling list — otherwise the group
-    // could not have covered those siblings, so keep the single-node count.
-    const parent = cap.startNode ? getParent(cap.startNode) : null;
-    siblingsCount = 1;
-    if (parent
-        && cap.endPath.length === cap.startPath.length
-        && pathEqual(cap.endPath.slice(0, -1), cap.startPath.slice(0, -1))
-        && cap.endPath[d] === childCount(parent) + 1) {
-      siblingsCount = childCount(parent) - cap.startPath[d] + 1;
-    }
-  }
-  if (siblingsCount <= 0) siblingsCount = 1;
-
   return {
     symbol: cap.symbol,
     path: cap.startPath,
-    siblingsCount,
+    siblingsCount: siblingsCount(cap, root(tree)),
     children: cap.children.map(c => captureToResult(c, tree)),
   };
 }
 
-function countSiblingsBetween(start: SemNode, end: SemNode | null): number {
-  let count = 0;
-  let n: SemNode | null = start;
-  while (n && n !== end) {
-    count++;
-    n = nextSibling(n);
+// Number of siblings a group covered (C __fix). p is the start path, e the
+// cursor when the group closed, d the start's index inside its sibling list.
+// ceptr-rs uses the same rule (matcher.rs, close_group).
+function siblingsCount(cap: GroupCapture, treeRoot: SemNode): number {
+  const p = cap.startPath;
+  const e = cap.endPath;
+  const d = p.length - 1;
+  if (d < 0) return 1;                             // group on the root node
+  if (e.length <= d) {
+    // The cursor popped above the start's level: the group ran to the end
+    // of its parent (C: pc - p[d] + 1).
+    const parent = getByPath(treeRoot, p.slice(0, d));
+    return parent ? childCount(parent) - p[d] + 1 : 1;
   }
-  return count || 1;
+  if (e.length === p.length) return e[d] - p[d];  // 0 for a zero-width group
+  return e[d] - p[d] + 1;                          // ended inside the last covered node
 }
 
 // ---- Public API ----
@@ -453,7 +441,14 @@ export function matchr(semtrex: SemNode, tree: SemNode): MatchResult[] | null {
   const { start } = makeFA(semtrex);
   const result = doMatch(start, tree);
   if (!result.matched) return null;
-  return result.groups.map(g => captureToResult(g, tree));
+  // The cursor is absolute inside the matcher, but results are reported
+  // relative to the matched node: every consumer (getMatchedNodes,
+  // embodyFromMatch, C's _t_get(match_tree, path)) resolves a path against
+  // the tree it matched. For a root this is the same as C's _t_get_path.
+  const base = getPath(tree).length;
+  const rel = (r: MatchResult): MatchResult =>
+    ({ ...r, path: r.path.slice(base), children: r.children.map(rel) });
+  return result.groups.map(g => rel(captureToResult(g, tree)));
 }
 
 /**
