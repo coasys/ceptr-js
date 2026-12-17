@@ -427,6 +427,21 @@ describe('Matching a subtree that has a parent', () => {
     expect(results!.map(r => r.path)).toEqual([[1], [2]]);
   });
 
+  it('getMatchedNodes on the subtree returns the captured nodes', () => {
+    const subtree = deepSubtree();
+    const results = matchr(parseSemtrex(sem, '/DEEP/(<g:DEEPER>,<h:C>)'), subtree)!;
+    expect(getMatchedNodes(subtree, results[0])).toEqual([childAt(subtree, 1)]);
+    expect(getMatchedNodes(subtree, results[1])).toEqual([childAt(subtree, 2)]);
+  });
+
+  it('a sequence cannot run past the matched node into its siblings', () => {
+    // (A,B) against the A child of TASK{A,B}: B is outside the subject.
+    const task = newRoot(sym(sem, 'TASK'));
+    const a = newEmpty(task, sym(sem, 'A'));
+    newEmpty(task, sym(sem, 'B'));
+    expect(match(parseSemtrex(sem, '/(A,B)'), a)).toBe(false);
+  });
+
   it('walk (%) stays inside the subtree', () => {
     // The only COMMENT is under TASK's A, outside the DEEP subtree.
     expect(matchr(parseSemtrex(sem, '/%<c:COMMENT>'), deepSubtree())).toBeNull();
